@@ -40,8 +40,7 @@ RUN_ID=$(jq -er '.workflow_runs[0].id | numbers' <<< "$RUN_JSON")
 ARTIFACTS_JSON=$(curl -fsSL --connect-timeout 20 --max-time 60 -H 'Accept: application/vnd.github+json' \
     -H 'X-GitHub-Api-Version: 2022-11-28' \
     "${API_ROOT}/actions/runs/${RUN_ID}/artifacts")
-ARTIFACT=$(jq -er 'first(.artifacts[] | select(.name == "linux-appimage-aarch64" and .expired == false) | [.digest, .workflow_run.head_sha] | @tsv)' \\
-    <<< "$ARTIFACTS_JSON") || {
+ARTIFACT=$(jq -er 'first(.artifacts[] | select(.name == "linux-appimage-aarch64" and .expired == false) | [.digest, .workflow_run.head_sha] | @tsv)' <<< "$ARTIFACTS_JSON") || {
     echo "No unexpired ARM64 Jellium build artifact was found for run ${RUN_ID}." >&2
     exit 1
 }
