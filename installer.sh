@@ -234,8 +234,8 @@ generate_diagnostic_report() {
         echo -e "\n--- APPS & CEC ---"
         dpkg -l | grep -E 'flex-launcher|vacuumtube|chromium|flatpak|openbox|picom|wmctrl|pipewire|libpam-systemd|cec-utils|xdotool|python3-tk|python3-hid|python3-pip|wpasupplicant|dhcpcd' || true
         flatpak list 2>&1 || true
-        flatpak override --system --show org.jellyfin.JellyfinDesktop 2>&1 || true
-        pgrep -af 'Xorg|openbox|picom|pipewire|wireplumber|flex-launcher|cec-x11-bridge|nanoleaf-daemon|VacuumTube|jellyfin-desktop|chromium' || true
+        flatpak override --system --show nl.jknaapen.fladder 2>&1 || true
+        pgrep -af 'Xorg|openbox|picom|pipewire|wireplumber|flex-launcher|cec-x11-bridge|nanoleaf-daemon|VacuumTube|fladder|chromium' || true
 
         echo -e "\n--- OVERLAY / CEC LOG ---"
         tail -n 50 /tmp/dietpi-tv-overlay.log 2>/dev/null || true

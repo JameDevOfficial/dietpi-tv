@@ -1,20 +1,6 @@
 # --- 10. Create Fullscreen & 1080p-Scaled App Launch Wrappers ---
 log "Updating application launch wrappers..."
 
-cat > /usr/local/bin/launch-jellyfin << 'EOF'
-#!/usr/bin/env bash
-export DISPLAY="${DISPLAY:-:0}"
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-export QT_QPA_PLATFORM=xcb
-APP_STATE="${XDG_RUNTIME_DIR}/tv-current-app"
-APP_STATE_VALUE="jellyfin|$$"
-printf '%s\n' "$APP_STATE_VALUE" > "$APP_STATE"
-cleanup() {
-    [[ -r "$APP_STATE" && "$(<"$APP_STATE")" == "$APP_STATE_VALUE" ]] && rm -f "$APP_STATE"
-}
-trap cleanup EXIT
-flatpak run --system org.jellyfin.JellyfinDesktop --tv --fullscreen "$@"
-EOF
 
 cat > /usr/local/bin/launch-fladder << 'EOF'
 #!/usr/bin/env bash
@@ -68,5 +54,5 @@ else
     chromium --kiosk --start-fullscreen --force-device-scale-factor=1 --app="https://www.youtube.com/tv" --user-agent="Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/85.0.4183.93 TV Safari/537.36" --ozone-platform=x11 --enable-features=VaapiVideoDecoder "$@"
 fi
 EOF
-rm -f /usr/local/bin/launch-kodi /usr/local/bin/launch-jellyfin-vue /usr/local/bin/launch-jellium
-chmod +x /usr/local/bin/launch-jellyfin /usr/local/bin/launch-fladder /usr/local/bin/launch-youtube
+rm -f /usr/local/bin/launch-jellyfin /usr/local/bin/launch-kodi /usr/local/bin/launch-jellyfin-vue /usr/local/bin/launch-jellium
+chmod +x /usr/local/bin/launch-fladder /usr/local/bin/launch-youtube

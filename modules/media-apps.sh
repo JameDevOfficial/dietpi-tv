@@ -34,13 +34,17 @@ else
     ok "VacuumTube installed."
 fi
 
-# --- 6. Install Jellyfin Desktop (native ARM64-capable Flatpak client) ---
-log "Installing Jellyfin Desktop from Flathub..."
-JELLYFIN_DESKTOP_APP="org.jellyfin.JellyfinDesktop"
-flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-if flatpak info --system "$JELLYFIN_DESKTOP_APP" >/dev/null 2>&1; then
-    flatpak update --system --assumeyes "$JELLYFIN_DESKTOP_APP" 2>&1 | tee -a "$LOG_FILE"
+# --- 6. Install Fladder as the primary Jellyfin client ---
+FLADDER_APP="nl.jknaapen.fladder"
+log "Ensuring Fladder is installed from Flathub..."
+if flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo; then
+    if flatpak info --system "$FLADDER_APP" >/dev/null 2>&1; then
+        skip "Fladder is already installed."
+    elif flatpak install --system --assumeyes flathub "$FLADDER_APP" 2>&1 | tee -a "$LOG_FILE"; then
+        ok "Fladder installed as the primary Jellyfin client."
+    else
+        warn "Fladder could not be installed; check network access to Flathub."
+    fi
 else
-    flatpak install --system --assumeyes flathub "$JELLYFIN_DESKTOP_APP" 2>&1 | tee -a "$LOG_FILE"
+    warn "Flathub could not be configured; Fladder installation was skipped."
 fi
-ok "Jellyfin Desktop installed from Flathub."

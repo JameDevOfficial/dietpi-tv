@@ -10,13 +10,11 @@ information, and optional Nanoleaf ambient lighting.
 
 ## Features
 
-- Flex Launcher’s **Test Jellyfin Clients** submenu keeps Jellyfin Desktop as
-  the fallback and lists Fladder when that optional ARM64 Flatpak is installed.
-- Jellyfin Desktop, the native Qt/libmpv client, installed from Flathub and
-  launched in TV/fullscreen mode.
-- Optional Fladder from Flathub, with a fullscreen X11 launch wrapper for TV use.
-- Setup removes the retired Kodi and Jellium clients and their launchers; it does
-  not automatically remove shared dependencies or user profile data.
+- The main **Jellyfin** tile launches Fladder directly—no client submenu.
+- Fladder is installed from Flathub as the primary Jellyfin client and launched
+  fullscreen using the normal X11 fullscreen state.
+- Setup removes the retired Jellyfin Desktop, Kodi, and Jellium clients and their
+  launchers while preserving shared dependencies and per-user app data.
 - VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
@@ -26,8 +24,7 @@ information, and optional Nanoleaf ambient lighting.
 - HDMI-CEC remote mapping with a Green-button in-app overlay for quick volume,
   Nanoleaf, zoom, a full on-screen keyboard, detailed audio settings, and app controls.
 
-The overlay works in the X11 session while a tracked Jellyfin Desktop, Fladder,
-or YouTube client remains running.
+The overlay works in the X11 session while Fladder or YouTube remains running.
 Use the remote's Green button or Options → Quick Controls to open it; the
 on-screen keyboard types into the text field that was active before opening.
 The audio mixer discovers common ALSA `Bass`/`Low` and `Treble`/`High` mixer
@@ -61,19 +58,12 @@ sudo bash ./install.sh --check-update --pre-release
 sudo bash ./install.sh --update --pre-release
 ```
 
-Installation requires root and modifies the host. Interactive mode optionally
-offers Fladder, defaulting to no. To install/update it during a non-interactive
-source install, use:
-
-```sh
-sudo env INSTALL_FLADDER=true bash ./installer.sh --non-interactive
-```
-
-Fladder comes from Flathub. The setup retains Jellyfin Desktop as the fallback,
-removes the retired Kodi packages and Jellium files/installer, and removes their
-launcher scripts. It leaves shared apt dependencies, Kodi user settings, and
-browser profiles untouched. `--non-interactive` uses defaults but still performs
-the full installation; it is not a dry run.
+Installation requires root and modifies the host. Fladder is installed from
+Flathub as the primary Jellyfin client. The setup removes the retired Jellyfin
+Desktop Flatpak, Kodi packages, Jellium files/installer, and their launchers. It
+leaves shared apt dependencies and per-user app data untouched.
+`--non-interactive` uses defaults but still performs the full installation; it
+is not a dry run.
 `--diagnose` collects system details into
 `/tmp/dietpi-tv-diagnostic.txt`. `--version` prints this installer's
 version. `--check-update` checks the latest GitHub release, and `--update`
@@ -130,13 +120,14 @@ checksum assets and build notes. Nightly versions are unique per workflow run;
 script uses the nearest Git tag (or `0.0.0-dev` if none exists) and inlines the
 modules in source phase order.
 
-Jellyfin Desktop is installed as the system Flatpak `org.jellyfin.JellyfinDesktop`
-from Flathub (including its ARM64 build) and remains available in the **Test
-Jellyfin Clients** submenu. Fladder is the only optional alternative and is
-installed as an ARM64 Flathub app; its launcher requests the standard X11
-fullscreen state without changing display scaling. The CEC bridge maps the TV
-remote to keyboard input; remote navigation depends on the selected client and
-should be tested on the target device. Playback progress is sent to
+Fladder (`nl.jknaapen.fladder`) is installed as a system ARM64 Flatpak from
+Flathub and is the primary Jellyfin client. The single **Jellyfin** launcher tile
+runs Fladder directly. Its wrapper requests the standard X11 fullscreen state
+without changing display scaling. The setup uninstalls the retired Jellyfin
+Desktop Flatpak and removes obsolete Kodi/Jellium packages, artifacts, and
+launchers without automatically removing shared dependencies or deleting per-user data.
+The CEC bridge maps the TV remote to keyboard input; remote navigation should be
+tested on the target device. Playback progress is sent to
 the Jellyfin server while watching, so a crash should retain the latest reported
 position; an abrupt power
 loss can still lose progress since the last server update.
