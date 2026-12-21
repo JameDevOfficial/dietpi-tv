@@ -1,9 +1,6 @@
 # IMPORTANT (implement in next release)
 
-- [x] split the install script into multiple files and make it a proper project
-- [x] keep the install script backwards compatible so it can upgrade older versions while still working
-- [x] make a update system (using GitHub releases and a GitHub Action to publish releases)
-- [x] make a versioning system
+/
 
 # New Features and fixes for later versions
 
@@ -14,7 +11,7 @@
 - add Sponsorblock to youtube
 - add an app store system to easily install new apps (only the ones i manually add to the store to make compatible with that setup)
     - jellyfin
-    - limusic
+    - limusic (using the native releases https://github.com/SimoHypers/limusic/releases/tag/native-v2.0.0-beta.2)
     - youtube
 - add a controll to reduce / increase bass (for the subwoofer i have)
     - maybe with a remote keybind?

@@ -65,10 +65,14 @@ bash -n installer.sh
 bash -n build-installer.sh
 ./build-installer.sh install.sh
 bash -n install.sh
+TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh
+bash -n dist/install.sh
 ```
 
 Git tags are the release-version source; there is no separate version file to
-edit. Tagging and pushing is the only release trigger:
+edit or release version to update elsewhere. Commit and push the source changes,
+then tag the commit you want to release. Tagging and pushing is the only release
+trigger:
 
 ```sh
 git tag v0.2.0

@@ -15,6 +15,9 @@ configuration files.
   `--diagnose` writes local system information that may be sensitive.
 - Preserve user changes and avoid committing credentials, Wi-Fi passwords,
   diagnostic reports, or machine-specific configuration.
+- Releases are triggered only by pushing a `v...` Git tag after committing the
+  source changes. A suffix such as `-rc1` publishes a GitHub prerelease; device
+  prerelease updates require the explicit `--pre-release` flag.
 - Make focused changes and inspect each heredoc boundary before editing.
   Quoting and delimiter changes affect which interpreter consumes the code.
 - Search for consumers of generated paths before changing a script name or
@@ -23,13 +26,14 @@ configuration files.
 
 ## Validation
 
-1. Run `bash -n installer.sh`, `bash -n install.sh`, and `bash -n build-installer.sh` after Bash
-   changes. These are syntax-only and do not run the installer.
-2. Build the standalone root artifact with
-   `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh install.sh`, then
-   build the release bundle with
+1. Run `bash -n installer.sh`, `bash -n install.sh`, and
+   `bash -n build-installer.sh` after Bash changes. These are syntax-only.
+2. Build the standalone root artifact with `./build-installer.sh install.sh`.
+   Build the release bundle with
    `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh`.
-   Run `bash -n install.sh` and `bash -n dist/install.sh` to validate the bundles.
+   The builder derives its version from the nearest Git tag; the release
+   workflow passes the pushed tag's version explicitly. Run `bash -n install.sh`
+   and `bash -n dist/install.sh` to validate both bundles.
 3. Validate embedded Python independently. Extract the exact heredoc payload
    and run a Python compile check; Bash syntax validation does not validate
    it.

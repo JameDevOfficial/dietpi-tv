@@ -20,8 +20,9 @@ configuration files; preserve their quoting and phase ordering when editing.
 The script performs these phases in source order:
 
 1. **Startup and diagnostics** — enables strict Bash options, sets up logging
-   and an error trap, handles `--diagnose` and `--non-interactive`, then
-   requires root for installation. It removes legacy LiMusic files.
+   and an error trap, handles `--diagnose`, `--non-interactive`, version, and
+   update-channel flags, then requires root for installation. It removes
+   legacy LiMusic files.
 2. **User configuration** — selects `dietpi` or the first regular account,
    prompts for the session user, Jellyfin URL, and TTY1 autostart, and creates
    a missing target account. The target name is validated and its home is
@@ -114,7 +115,9 @@ enumeration.
 
 ## Inputs and assumptions
 
-- Flags: `--diagnose` and `--non-interactive`. Unknown arguments are ignored.
+- Installation flags: `--diagnose` and `--non-interactive`; update flags:
+  `--version`, `--check-update`, `--update`, and optional `--pre-release`.
+  Unknown arguments are ignored.
 - Interactive values: target Linux username, Jellyfin URL, and TTY1 autostart.
 - Noninteractive defaults: selected default account, localhost Jellyfin URL,
   and TTY1 autostart enabled.
@@ -130,18 +133,20 @@ the implementation.
 ## Versioning and updates
 
 Git tags are the release-version source; there is no separate version file to
-edit. The release workflow extracts the version from the pushed `v...` tag,
-validates its format, builds the standalone `install.sh` asset and SHA-256
-checksum, and publishes generated release notes. Tags with a prerelease suffix
-are published as GitHub prereleases. The local build script uses the nearest
-tag or `0.0.0-dev` when no tag is available. The updater verifies the
-checksum before executing a downloaded asset. `--version` prints the current
-installer version; `--check-update` queries the latest stable GitHub release;
-and `--update` downloads that asset and runs the full provisioning process.
+edit or version value to synchronize. After committing source changes, pushing
+a `v...` tag is the only release trigger. The workflow extracts the version
+from that tag, validates its format, builds the standalone `install.sh` asset
+and SHA-256 checksum, and publishes generated release notes. Tags with a
+prerelease suffix are published as GitHub prereleases. The local build script
+uses the nearest tag or `0.0.0-dev` when no tag is available. The updater
+verifies the checksum before executing a downloaded asset. `--version` prints
+the current installer version. `--check-update` queries the latest stable
+GitHub release, and `--update` downloads that asset and runs the full
+provisioning process.
 Add `--pre-release` to either update command to opt into the latest prerelease.
-Installed
-version/repository metadata is stored under `/usr/local/share/dietpi-tv-setup`
-and the canonical installer (plus source modules for checkout installs) under
+Installed version and repository metadata are stored under
+`/usr/local/share/dietpi-tv-setup`, and the canonical installer (plus source
+modules for checkout installs) under
 `/usr/local/lib/dietpi-tv-setup`. The update command therefore retains the
 existing installer's upgrade path for already-configured systems rather than
 removing existing setup features.
@@ -165,10 +170,12 @@ pinned by a checksum in this script.
 
 ## Validation
 
-`bash -n install.sh` and `bash -n build-installer.sh` check Bash syntax
-without executing the installer. Build and check `dist/install.sh` with
-`TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh`; this also verifies
-that all module includes were bundled. These checks do not validate embedded
-Python, generated configuration, package availability, or runtime behavior.
+`bash -n installer.sh`, `bash -n install.sh`, and
+`bash -n build-installer.sh` check Bash syntax without executing the installer.
+Build and check `dist/install.sh` with
+`TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh`;
+this also verifies that all module includes were bundled. These checks do not
+validate embedded Python, generated configuration, package availability, or
+runtime behavior.
 Validate generated payloads separately and use a disposable DietPi/Raspberry
 Pi installation for integration tests.
