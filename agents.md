@@ -2,9 +2,10 @@
 
 Read [`readme.md`](readme.md) and [`design.md`](design.md) before changing or
 running the installer. Provisioning phases live in `modules/`; `installer.sh`
-sources them, and `build-installer.sh` generates the standalone root and
-release installers. Many modules still contain embedded generated scripts and
-configuration files.
+sources them for checkout-based installs, and `build-installer.sh` generates
+the standalone release bundle at `dist/install.sh`. Generated bundles are not
+tracked in the source tree. Many modules still contain embedded generated
+scripts and configuration files.
 
 ## Safe workflow
 
@@ -26,14 +27,13 @@ configuration files.
 
 ## Validation
 
-1. Run `bash -n installer.sh`, `bash -n install.sh`, and
-   `bash -n build-installer.sh` after Bash changes. These are syntax-only.
-2. Build the standalone root artifact with `./build-installer.sh install.sh`.
-   Build the release bundle with
-   `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh`.
+1. Run `bash -n installer.sh` and `bash -n build-installer.sh` after Bash
+   changes. These are syntax-only.
+2. Build the standalone bundle with `./build-installer.sh` (default output:
+   ignored `dist/install.sh`; an alternate path can be passed explicitly).
    The builder derives its version from the nearest Git tag; the release
-   workflow passes the pushed tag's version explicitly. Run `bash -n install.sh`
-   and `bash -n dist/install.sh` to validate both bundles.
+   workflow passes the pushed tag's version explicitly. Run
+   `bash -n dist/install.sh` to validate the generated bundle.
 3. Validate embedded Python independently. Extract the exact heredoc payload
    and run a Python compile check; Bash syntax validation does not validate
    it.

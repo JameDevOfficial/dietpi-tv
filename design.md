@@ -2,18 +2,18 @@
 
 ## Overview
 
-`install.sh` is a root-oriented provisioning script for a Raspberry Pi / DietPi
-TV appliance. It configures a fullscreen X11 environment, installs Flex
-Launcher and media clients, and provides Wi-Fi, audio, system information,
-HDMI-CEC, and Nanoleaf controls.
+`installer.sh` is the modular, root-oriented provisioning entry point for a
+Raspberry Pi / DietPi TV appliance. It configures a fullscreen X11 environment,
+installs Flex Launcher and media clients, and provides Wi-Fi, audio, system
+information, HDMI-CEC, and Nanoleaf controls.
 
 Installer phases are maintained as ordered Bash modules under `modules/`;
-`installer.sh` sources them while preserving shared shell state. The generated
-root `install.sh` and release asset are standalone bundles, preserving the
-original single-file invocation without requiring sibling files.
-`build-installer.sh` inlines the modules in phase order. Heredocs still
-generate Python, shell, systemd, X11, Openbox, sudoers, and launcher
-configuration files; preserve their quoting and phase ordering when editing.
+`installer.sh` sources them while preserving shared shell state. The standalone
+`install.sh` bundle is generated only for GitHub release assets at
+`dist/install.sh`; it is not tracked in the source tree. `build-installer.sh`
+inlines the modules in phase order. Heredocs still generate Python, shell,
+systemd, X11, Openbox, sudoers, and launcher configuration files; preserve
+their quoting and phase ordering when editing.
 
 ## Installation flow
 
@@ -33,10 +33,8 @@ The script performs these phases in source order:
    PipeWire/WirePlumber, graphics, Python/Tk/Pillow/HID, Wi-Fi, CEC, Flatpak,
    and Chromium packages. Installs Python `mss` if absent; configures groups,
    Nanoleaf udev access, a runtime directory, and Xorg.
-5. **Media applications** — installs Flex Launcher and VacuumTube, then
-   attempts to install Fladder. If Fladder is installed, it applies Flatpak
-   overrides and writes an mpv configuration. The installer does not launch
-   Fladder; Jellyfin launch is handled by `launch-jellyfin`.
+5. **Media applications** — installs Flex Launcher and VacuumTube. Jellyfin
+   uses Chromium kiosk mode and does not install or configure Fladder.
 6. **Shared UI and Nanoleaf** — writes `/usr/local/lib/tv_ui.py`, the common
    Tk widget/theme module, then writes the Nanoleaf daemon and its fullscreen
    control screen.
@@ -104,10 +102,14 @@ The X11 session starts PipeWire, WirePlumber, Openbox, Picom, the CEC bridge,
 and Nanoleaf daemon. It attempts a 1920×1080 display mode and loops Flex
 Launcher if it exits.
 
-`launch-jellyfin` uses Fladder when installed and Chromium otherwise, using
-the configured Jellyfin URL for the browser fallback. `launch-youtube` prefers
-VacuumTube and falls back to Chromium kiosk mode. The CEC bridge translates
-remote key codes into X11 key events through `xdotool`.
+`launch-jellyfin` opens the configured Jellyfin URL in Chromium kiosk mode.
+This avoids the Fladder-specific fullscreen workaround and uses the standard
+Jellyfin web player. Existing Fladder installations are left untouched, but
+are no longer launched or configured by this installer. `launch-youtube`
+prefers VacuumTube and falls back to Chromium kiosk mode. The CEC bridge
+translates remote key codes into X11 key events through `xdotool` and closes
+the active app for the Home command; resume-position behavior on that close
+path still needs testing on the target device.
 
 The AV screen controls the default PipeWire sink using `pactl`. System Info
 reads system/network details from procfs, sysfs, `ip`, `iw`, `xrandr`, and USB
@@ -170,12 +172,10 @@ pinned by a checksum in this script.
 
 ## Validation
 
-`bash -n installer.sh`, `bash -n install.sh`, and
-`bash -n build-installer.sh` check Bash syntax without executing the installer.
-Build and check `dist/install.sh` with
-`TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh`;
-this also verifies that all module includes were bundled. These checks do not
-validate embedded Python, generated configuration, package availability, or
-runtime behavior.
+`bash -n installer.sh` and `bash -n build-installer.sh` check source syntax
+without executing the installer. Build and check `dist/install.sh` with
+`./build-installer.sh` (or pass an explicit output path); this also verifies
+that all module includes were bundled. These checks do not validate embedded
+Python, generated configuration, package availability, or runtime behavior.
 Validate generated payloads separately and use a disposable DietPi/Raspberry
 Pi installation for integration tests.

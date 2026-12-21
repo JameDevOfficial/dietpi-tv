@@ -34,26 +34,5 @@ else
     ok "VacuumTube installed."
 fi
 
-# --- 6. Install Fladder, Flatpak Permissions & mpv Video Scaling ---
-if flatpak info nl.jknaapen.fladder >/dev/null 2>&1; then
-    skip "Fladder (native Jellyfin client) is already installed."
-else
-    log "Installing Fladder (native Jellyfin client)..."
-    flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo 2>&1 | tee -a "$LOG_FILE"
-    flatpak install -y --noninteractive flathub nl.jknaapen.fladder 2>&1 | tee -a "$LOG_FILE" || warn "Fladder Flatpak unavailable; using Chromium fallback."
-fi
-
-if flatpak info nl.jknaapen.fladder >/dev/null 2>&1; then
-    flatpak override --system --device=all --socket=pulseaudio --filesystem=xdg-run/pipewire-0 nl.jknaapen.fladder 2>/dev/null || warn "Could not configure Fladder Flatpak permissions."
-
-    MPV_CONF_DIR="$TARGET_HOME/.var/app/nl.jknaapen.fladder/config/mpv"
-    mkdir -p "$MPV_CONF_DIR"
-    cat > "$MPV_CONF_DIR/mpv.conf" << 'EOF'
-profile=fast
-scale=spline36
-cscale=bilinear
-dscale=mitchell
-deinterlace=auto
-EOF
-    ok "Fladder Flatpak audio, device access, and mpv scaling configured."
-fi
+# --- 6. Jellyfin web client ---
+log "Using Chromium kiosk mode for Jellyfin web."

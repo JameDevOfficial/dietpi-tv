@@ -2,16 +2,16 @@
 
 This repository contains a modular provisioning project for a fullscreen TV
 client built around Flex Launcher. The source entry point `installer.sh` loads
-the ordered phase scripts in `modules/`; the generated root `install.sh` and
-GitHub release asset are standalone bundles, preserving the original one-file
-invocation. The setup configures Jellyfin and YouTube launchers, X11, Wi-Fi and
-audio controls, HDMI-CEC remote input, system information, and optional
-Nanoleaf ambient lighting.
+the ordered phase scripts in `modules/`. `build-installer.sh` creates the
+standalone `dist/install.sh` bundle for GitHub release assets; generated bundles
+are not tracked in the source tree. The setup configures Jellyfin and YouTube
+launchers, X11, Wi-Fi and audio controls, HDMI-CEC remote input, system
+information, and optional Nanoleaf ambient lighting.
 
 ## Features
 
 - Flex Launcher menu with Jellyfin, YouTube, and an Options submenu.
-- Fladder for Jellyfin when installed, with a Chromium browser fallback.
+- Chromium kiosk mode for the Jellyfin web client.
 - VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
@@ -22,7 +22,10 @@ details, assumptions, and system changes.
 
 ## Usage
 
-The intended commands are:
+For an install from a source checkout, run `sudo bash ./installer.sh` (it uses
+the neighboring `modules/` directory). For the single-file install, download
+`install.sh` from the GitHub Releases page and run it. The standalone release
+commands are:
 
 ```sh
 sudo bash ./install.sh
@@ -63,8 +66,8 @@ Run the syntax-only checks before making changes:
 ```sh
 bash -n installer.sh
 bash -n build-installer.sh
-./build-installer.sh install.sh
-bash -n install.sh
+./build-installer.sh
+bash -n dist/install.sh
 TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh
 bash -n dist/install.sh
 ```

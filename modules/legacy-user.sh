@@ -17,7 +17,7 @@ if [[ "$NON_INTERACTIVE" == "false" ]]; then
     read -rp "Linux user for the TV session [$DEFAULT_USER]: " INPUT_USER
     TARGET_USER="${INPUT_USER:-$DEFAULT_USER}"
 
-    read -rp "Jellyfin Server URL (used only if Flatpak fallback runs) [http://localhost:8096]: " JELLYFIN_URL
+    read -rp "Jellyfin Server URL (used by the Chromium web client) [http://localhost:8096]: " JELLYFIN_URL
     JELLYFIN_URL="${JELLYFIN_URL:-http://localhost:8096}"
 
     read -rp "Enable automatic boot straight into Flex Launcher on TTY1? (y/n) [y]: " ENABLE_AUTOSTART

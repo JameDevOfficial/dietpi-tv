@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-OUTPUT_PATH="${1:-$ROOT_DIR/install.sh}"
+OUTPUT_PATH="${1:-$ROOT_DIR/dist/install.sh}"
 VERSION="${TV_SETUP_VERSION:-}"
 if [[ -z "$VERSION" ]]; then
     VERSION_TAG="$(git -C "$ROOT_DIR" describe --tags --abbrev=0 2>/dev/null || true)"
