@@ -115,16 +115,22 @@ is client-version dependent and needs testing on the actual display and remote.
 Both launch wrappers record the running app so the overlay can close and restart
 only the selected client. The Green CEC key toggles a compact topmost Tk panel;
 it is also available from Options → Quick Controls. Its keyboard navigates by
-arrows/OK and types into the previously active
-app window. It controls PipeWire volume/mute, Nanoleaf brightness and off/mirror
-mode, optional ALSA `Bass`, browser zoom shortcuts, app minimize, and clean app
-restart. App zoom shortcut support depends on the client. The on-screen keyboard
-is most reliable after focusing a text field and may need to be checked per app.
+arrows/OK and types into the previously active app window. It controls PipeWire
+volume/mute, Nanoleaf brightness and off/mirror mode, browser zoom shortcuts,
+app minimize, clean app restart, and opens the detailed audio mixer. The
+on-screen keyboard is most reliable after focusing a text field and may need to
+be checked per app.
 The Flex `[Hotkeys]` Backspace mapping invokes `:back` in submenus; the CEC Back
 key sends Backspace while Flex is active and Escape elsewhere.
 
-The AV screen controls the default PipeWire sink using `pactl`. System Info
-reads system/network details from procfs, sysfs, `ip`, `iw`, `xrandr`, and USB
+The AV screen controls PipeWire sinks using `pactl`: master volume, left/right
+stereo balance and channel levels, mute, output selection (including moving
+active streams where possible), and a left/right speaker test. It discovers
+common ALSA `Bass`/`Low` and `Treble`/`High` controls with `amixer`; tone controls
+are shown as unavailable when the active hardware does not expose them. The
+screen is designed for D-pad navigation: Up/Down selects a control, Left/Right
+adjusts it, and OK runs actions or increases values. System Info reads
+system/network details from procfs, sysfs, `ip`, `iw`, `xrandr`, and USB
 enumeration.
 
 ## Inputs and assumptions

@@ -765,115 +765,245 @@ class AVSettingsApp(tk.Tk):
         self.title("Audio & Display Controls")
         self.configure(bg=BG_CANVAS)
         self.attributes("-fullscreen", True)
-        self.bind("<Escape>", lambda e: self.destroy())
-        self.bind("<Alt-F4>", lambda e: self.destroy())
-
-        self.idx = 0
-        self.options = [
-            ("vol", "Master HDMI Output Volume  (Left / Right)"),
-            ("mute", "Toggle Mute / Unmute"),
-            ("test_audio", "Test HDMI Stereo Channels (Left / Right)"),
-            ("restart_ui", "Reload TV Launcher & Nanoleaf Session"),
-            ("close", "Close  (Back)"),
-        ]
-
-        header = tk.Frame(self, bg=BG_CANVAS)
-        header.pack(fill="x", padx=56, pady=(36, 14))
-
-        left_h = tk.Frame(header, bg=BG_CANVAS)
-        left_h.pack(side="left")
-        tk.Label(left_h, text="PIPEWIRE & X11 OUTPUT", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
-        tk.Label(left_h, text="Audio & Display Controls", font=("DejaVu Sans", 30, "bold"), fg=IVORY, bg=BG_CANVAS).pack(anchor="w")
-
-        self.vol_badge = PillBadge(header, text="Volume: 100%", fg=BG_CANVAS, bg=MINT, border=MINT)
-        self.vol_badge.pack(side="right")
-
-        self.msg_lbl = tk.Label(self, text="Up/Down: Select   |   Left/Right: Adjust   |   OK: Run   |   Back: Close", font=("DejaVu Sans", 15), fg=STONE, bg=BG_CANVAS)
-        self.msg_lbl.pack(anchor="w", padx=56, pady=(0, 18))
-
-        self.list_frame = tk.Frame(self, bg=BG_CANVAS)
-        self.list_frame.pack(fill="both", expand=True, padx=56, pady=(0, 36))
-
+        self.bind("<Escape>", lambda _event: self.destroy())
+        self.bind("<Alt-F4>", lambda _event: self.destroy())
         self.bind("<Up>", self.on_up)
         self.bind("<Down>", self.on_down)
         self.bind("<Left>", self.on_left)
         self.bind("<Right>", self.on_right)
         self.bind("<Return>", self.on_enter)
+        self.bind("<KP_Enter>", self.on_enter)
 
+        self.idx = 0
+        self.options = [
+            ("vol", "Master volume", "Overall output level"),
+            ("balance", "Stereo balance", "Left ↔ right channel level"),
+            ("bass", "Bass / low", "Low-frequency tone · if supported"),
+            ("treble", "Treble / high", "High-frequency tone · if supported"),
+            ("mute", "Mute output", "Toggle sound on or off"),
+            ("output", "Output device", "Choose the default audio output"),
+            ("test_audio", "Stereo channel test", "Play a left / right speaker test"),
+            ("restart_ui", "Restart TV session", "Reload launcher and Nanoleaf session"),
+            ("close", "Done", "Return to the launcher"),
+        ]
         self.vol_pct = 100
+        self.left_pct = 100
+        self.right_pct = 100
+        self.balance = 0
         self.muted = False
-        self.refresh_vol()
+        self.sinks = []
+        self.sink = "@DEFAULT_SINK@"
+        self.tone_controls = {}
+        self.tone_values = {"bass": None, "treble": None}
+        self._discover_tone_controls()
+
+        header = tk.Frame(self, bg=BG_CANVAS)
+        header.pack(fill="x", padx=56, pady=(32, 14))
+        title_block = tk.Frame(header, bg=BG_CANVAS)
+        title_block.pack(side="left")
+        tk.Label(title_block, text="FLEXOS  /  SOUND STUDIO", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
+        tk.Label(title_block, text="Audio & Quick Settings", font=("DejaVu Sans", 30, "bold"), fg=IVORY, bg=BG_CANVAS).pack(anchor="w")
+        self.vol_badge = PillBadge(header, text="OUTPUT  ·  100%", fg=BG_CANVAS, bg=MINT, border=MINT)
+        self.vol_badge.pack(side="right", pady=10)
+
+        self.msg_lbl = tk.Label(self, text="▲ ▼ Select   ·   ◀ ▶ Adjust   ·   OK Run   ·   BACK Close", font=("DejaVu Sans", 14, "bold"), fg=STONE, bg=BG_CANVAS)
+        self.msg_lbl.pack(anchor="w", padx=56, pady=(0, 14))
+        self.list_frame = tk.Frame(self, bg=BG_CANVAS)
+        self.list_frame.pack(fill="both", expand=True, padx=56, pady=(0, 18))
+        self.refresh_audio()
         self.render()
 
-    def refresh_vol(self):
-        vol_out = cmd(["pactl", "get-sink-volume", "@DEFAULT_SINK@"])
-        mute_out = cmd(["pactl", "get-sink-mute", "@DEFAULT_SINK@"])
-        m = re.search(r"(\d+)%", vol_out)
-        self.vol_pct = int(m.group(1)) if m else 100
-        self.muted = "yes" in mute_out.lower()
-        if self.muted:
-            self.vol_badge.set_badge(f"Volume: {self.vol_pct}% (MUTED)", fg=BG_CANVAS, bg=CORAL, border=CORAL)
+    @staticmethod
+    def _run(args):
+        try:
+            return subprocess.run(args, check=False, capture_output=True, text=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    @classmethod
+    def _output(cls, args):
+        result = cls._run(args)
+        return result.stdout.strip() if result and result.returncode == 0 else ""
+
+    def _discover_tone_controls(self):
+        available = self._output(["amixer", "scontrols"])
+        for key, candidates in (("bass", ("Bass", "Low")), ("treble", ("Treble", "High"))):
+            for candidate in candidates:
+                if re.search(r"Simple mixer control ['\"]" + re.escape(candidate) + r"['\"]", available, re.I):
+                    self.tone_controls[key] = candidate
+                    break
+
+    def _read_tone(self, key):
+        control = self.tone_controls.get(key)
+        if not control:
+            return None
+        output = self._output(["amixer", "sget", control])
+        match = re.search(r"\[(\d+)%\]", output)
+        return int(match.group(1)) if match else None
+
+    def refresh_audio(self):
+        volume = self._output(["pactl", "get-sink-volume", self.sink])
+        levels = [int(value) for value in re.findall(r"(\d+)%", volume)]
+        self.left_pct = levels[0] if levels else 100
+        self.right_pct = levels[1] if len(levels) > 1 else self.left_pct
+        self.vol_pct = max(self.left_pct, self.right_pct)
+        self.balance = max(-100, min(100, round(100 * (self.right_pct - self.left_pct) / self.vol_pct))) if self.vol_pct else 0
+        mute = self._output(["pactl", "get-sink-mute", self.sink])
+        self.muted = "yes" in mute.lower()
+        self.tone_values = {key: self._read_tone(key) for key in ("bass", "treble")}
+        sink = self._output(["pactl", "get-default-sink"])
+        self.sink = sink or self.sink
+        self.sinks = [line.split("\t", 2)[1] for line in self._output(["pactl", "list", "short", "sinks"]).splitlines() if len(line.split("\t", 2)) > 1]
+        self.vol_badge.set_badge(
+            f"{'MUTED  ·  ' if self.muted else 'OUTPUT  ·  '}{self.vol_pct}%",
+            fg=BG_CANVAS, bg=CORAL if self.muted else MINT, border=CORAL if self.muted else MINT,
+        )
+
+    def _set_channels(self):
+        master = max(0, min(100, self.vol_pct))
+        if self.balance < 0:
+            left, right = master, round(master * (100 + self.balance) / 100)
         else:
-            self.vol_badge.set_badge(f"Volume: {self.vol_pct}%", fg=BG_CANVAS, bg=MINT, border=MINT)
+            left, right = round(master * (100 - self.balance) / 100), master
+        self._run(["pactl", "set-sink-volume", self.sink, f"{left}%", f"{right}%"])
+        self.left_pct, self.right_pct = left, right
 
     def render(self):
-        for w in self.list_frame.winfo_children():
-            w.destroy()
-        for i, (code, label) in enumerate(self.options):
-            active = (i == self.idx)
+        for widget in self.list_frame.winfo_children():
+            widget.destroy()
+        self.list_frame.grid_columnconfigure(0, weight=3, uniform="settings")
+        self.list_frame.grid_columnconfigure(1, weight=2, uniform="settings")
+        audio = RoundedCard(self.list_frame, radius=24, bg_color=BG_CARD, border_color=BORDER_SUB, pad_x=24, pad_y=20)
+        audio.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        tk.Label(audio.inner, text="SOUND", font=("DejaVu Sans", 12, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
+        tk.Label(audio.inner, text="Tune your listening experience", font=("DejaVu Sans", 18, "bold"), fg=IVORY, bg=BG_CARD).pack(anchor="w", pady=(3, 12))
+        for index, (code, label, detail) in enumerate(self.options[:4]):
+            active = index == self.idx
             row_bg = BG_FOCUS if active else BG_CARD
-            row_border = AMBER if active else BORDER_SUB
-            card = RoundedCard(self.list_frame, radius=18, bg_color=row_bg, border_color=row_border, border_width=2 if active else 1, pad_x=26, pad_y=16)
-            card.pack(fill="x", pady=7)
-            tk.Label(card.inner, text=label, font=("DejaVu Sans", 19, "bold" if active else "normal"), fg=AMBER_SOFT if active else IVORY, bg=row_bg).pack(side="left")
+            row = tk.Frame(audio.inner, bg=row_bg, highlightthickness=1, highlightbackground=AMBER if active else BORDER_SUB, padx=12, pady=8)
+            row.pack(fill="x", pady=4)
+            copy = tk.Frame(row, bg=row_bg)
+            copy.pack(side="left", fill="x", expand=True)
+            tk.Label(copy, text=label, font=("DejaVu Sans", 15, "bold" if active else "normal"), fg=AMBER_SOFT if active else IVORY, bg=row_bg).pack(anchor="w")
+            tk.Label(copy, text=detail, font=("DejaVu Sans", 10), fg=STONE, bg=row_bg).pack(anchor="w", pady=(2, 0))
+            value = self._control_value(code)
+            tk.Label(row, text=value, font=("DejaVu Sans", 16, "bold"), fg=CORAL if value == "Unavailable" else IVORY, bg=row_bg, width=13, anchor="e").pack(side="right", padx=(8, 2))
+            if code in ("vol", "bass", "treble") and value != "Unavailable":
+                amount = self.vol_pct if code == "vol" else (self.tone_values.get(code) or 0)
+                meter = RoundedMeter(row, value=amount / 100, fill_color=AMBER, track_color=BG_ELEVATED, parent_bg=row_bg, height=10)
+                meter.configure(width=100)
+                meter.pack(side="right", padx=(6, 0))
 
-            if code == "vol":
-                box = tk.Frame(card.inner, bg=row_bg)
-                box.pack(side="right")
-                m = RoundedMeter(box, value=min(1.0, self.vol_pct / 100.0), fill_color=CORAL if self.muted else AMBER, track_color=BG_ELEVATED, parent_bg=row_bg, height=14)
-                m.configure(width=200)
-                m.pack(side="left", padx=(0, 14))
-                tk.Label(box, text=f"{self.vol_pct}%", font=("DejaVu Sans", 18, "bold"), fg=IVORY, bg=row_bg, width=5, anchor="e").pack(side="right")
+        side = RoundedCard(self.list_frame, radius=24, bg_color=BG_CARD, border_color=BORDER_SUB, pad_x=22, pad_y=20)
+        side.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
+        tk.Label(side.inner, text="OUTPUT & TOOLS", font=("DejaVu Sans", 12, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
+        tk.Label(side.inner, text="Stereo channels", font=("DejaVu Sans", 18, "bold"), fg=IVORY, bg=BG_CARD).pack(anchor="w", pady=(3, 10))
+        for label, value in (("LEFT", self.left_pct), ("RIGHT", self.right_pct)):
+            line = tk.Frame(side.inner, bg=BG_CARD)
+            line.pack(fill="x", pady=5)
+            tk.Label(line, text=label, font=("DejaVu Sans", 11, "bold"), fg=STONE, bg=BG_CARD, width=7, anchor="w").pack(side="left")
+            RoundedMeter(line, value=min(1, value / 100), fill_color=AMBER, track_color=BG_ELEVATED, parent_bg=BG_CARD, height=12).pack(side="left", fill="x", expand=True, padx=8)
+            tk.Label(line, text=f"{value}%", font=("DejaVu Sans", 12, "bold"), fg=IVORY, bg=BG_CARD, width=5, anchor="e").pack(side="right")
+        tk.Frame(side.inner, bg=BORDER_SUB, height=1).pack(fill="x", pady=12)
+        self._action_row(side.inner, 4, "Mute", "Unmute" if self.muted else "On")
+        self._action_row(side.inner, 5, "Output device", self.sink.split(".")[-1][:22] if self.sink else "Unavailable")
+        self._action_row(side.inner, 6, "Stereo speaker test", "Press OK to play")
+        self._action_row(side.inner, 7, "Restart TV session", "Press OK to restart")
+        self._action_row(side.inner, 8, "Done", "Return to launcher")
 
-    def on_up(self, _):
+    def _control_value(self, code):
+        if code == "vol":
+            return f"{self.vol_pct}%"
+        if code == "balance":
+            return "CENTER" if abs(self.balance) < 3 else f"{'R' if self.balance > 0 else 'L'} {abs(self.balance)}%"
+        if code in ("bass", "treble"):
+            value = self.tone_values.get(code)
+            return f"{value}%" if value is not None else "Unavailable"
+        return ""
+
+    def _action_row(self, parent, index, label, value):
+        active = index == self.idx
+        bg = BG_FOCUS if active else BG_CARD
+        row = tk.Frame(parent, bg=bg, highlightthickness=1, highlightbackground=AMBER if active else BORDER_SUB, padx=10, pady=8)
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text=label, font=("DejaVu Sans", 12, "bold" if active else "normal"), fg=AMBER_SOFT if active else IVORY, bg=bg).pack(side="left")
+        tk.Label(row, text=value, font=("DejaVu Sans", 10), fg=STONE, bg=bg).pack(side="right", padx=(8, 0))
+
+    def on_up(self, _event):
         self.idx = (self.idx - 1) % len(self.options)
         self.render()
+        return "break"
 
-    def on_down(self, _):
+    def on_down(self, _event):
         self.idx = (self.idx + 1) % len(self.options)
         self.render()
+        return "break"
 
-    def on_left(self, _):
-        if self.options[self.idx][0] == "vol":
-            cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-5%"])
-            self.refresh_vol()
-            self.render()
+    def on_left(self, _event):
+        self.adjust(-1)
+        return "break"
 
-    def on_right(self, _):
-        if self.options[self.idx][0] == "vol":
-            cmd(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"])
-            cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+5%"])
-            self.refresh_vol()
-            self.render()
+    def on_right(self, _event):
+        self.adjust(1)
+        return "break"
 
-    def on_enter(self, _):
-        code, _ = self.options[self.idx]
+    def adjust(self, direction):
+        code = self.options[self.idx][0]
         if code == "vol":
-            cmd(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"])
-            cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+10%"])
-            self.refresh_vol()
-            self.render()
-        elif code == "mute":
-            cmd(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
-            self.refresh_vol()
-            self.render()
+            self.vol_pct = max(0, min(100, self.vol_pct + direction * 5))
+            self._set_channels()
+        elif code == "balance":
+            self.balance = max(-100, min(100, self.balance + direction * 5))
+            self._set_channels()
+        elif code in self.tone_controls:
+            self._run(["amixer", "sset", self.tone_controls[code], f"5%{'+' if direction > 0 else '-'}"])
+        elif code == "output":
+            self.cycle_output(direction)
+            return
+        else:
+            return
+        self.refresh_audio()
+        self.render()
+
+    def cycle_output(self, direction):
+        if not self.sinks:
+            self.msg_lbl.config(text="No audio outputs found", fg=CORAL)
+            return
+        current = self.sinks.index(self.sink) if self.sink in self.sinks else 0
+        self.sink = self.sinks[(current + direction) % len(self.sinks)]
+        self._run(["pactl", "set-default-sink", self.sink])
+        for line in self._output(["pactl", "list", "short", "sink-inputs"]).splitlines():
+            fields = line.split("\t")
+            if fields:
+                self._run(["pactl", "move-sink-input", fields[0], self.sink])
+        self.refresh_audio()
+        self.render()
+
+    def on_enter(self, _event):
+        code = self.options[self.idx][0]
+        if code == "mute":
+            self._run(["pactl", "set-sink-mute", self.sink, "toggle"])
+        elif code == "output":
+            self.cycle_output(1)
+            return "break"
         elif code == "test_audio":
-            self.msg_lbl.config(text="Playing Left / Right HDMI speaker test...", fg=MINT)
-            threading.Thread(target=lambda: (cmd(["speaker-test", "-c", "2", "-t", "wav", "-l", "1"]), self.after(0, lambda: self.msg_lbl.config(text="Speaker test finished.", fg=STONE))), daemon=True).start()
+            self.msg_lbl.config(text="Playing left and right channel test…", fg=MINT)
+            def play_test():
+                self._run(["speaker-test", "-c", "2", "-t", "wav", "-l", "1"])
+                self.after(0, lambda: self.msg_lbl.config(text="Stereo test finished · select another control", fg=STONE))
+            threading.Thread(target=play_test, daemon=True).start()
         elif code == "restart_ui":
             subprocess.Popen(["sudo", "/usr/bin/systemctl", "restart", "getty@tty1"])
+            self.destroy()
         elif code == "close":
             self.destroy()
+            return "break"
+        else:
+            self.adjust(1)
+            return "break"
+        self.refresh_audio()
+        self.render()
+        return "break"
 
 
 if __name__ == "__main__":

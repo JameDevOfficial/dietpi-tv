@@ -315,7 +315,8 @@ class ControlOverlay(tk.Tk):
         action_frame = tk.Frame(self.content, bg=BG_CANVAS)
         action_frame.pack(fill="x")
         actions = [
-            ("On-screen keyboard", self.show_keyboard),
+            ("Type · On-screen keyboard", self.show_keyboard),
+            ("Open audio mixer", self.open_audio_settings),
             ("Hide to launcher", self.hide_app),
             ("Restart app", self.restart_app),
             ("Done", self.close),
@@ -330,6 +331,19 @@ class ControlOverlay(tk.Tk):
         self.set_button_rows(button_rows)
         self.refresh_status()
         self.update_control_labels()
+
+    def open_audio_settings(self):
+        self.close(restore_app=False)
+        try:
+            subprocess.Popen(
+                ["/usr/local/bin/tv-av-settings"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as error:
+            log_event(f"failed to open audio settings: {error}")
 
     def keyboard_rows(self):
         if self.symbol_mode:

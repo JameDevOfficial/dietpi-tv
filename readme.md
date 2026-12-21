@@ -16,14 +16,21 @@ information, and optional Nanoleaf ambient lighting.
 - VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
-- HDMI-CEC remote mapping with a Green-button in-app overlay for volume,
-  Nanoleaf, optional ALSA bass, zoom, an on-screen keyboard, and app controls.
+- A remote-friendly audio mixer for master volume, stereo balance, left/right
+  levels, output-device switching, mute, and stereo testing. Bass/low and
+  treble/high controls appear when the audio hardware exposes ALSA mixer controls.
+- HDMI-CEC remote mapping with a Green-button in-app overlay for quick volume,
+  Nanoleaf, zoom, a full on-screen keyboard, detailed audio settings, and app controls.
 
 The overlay works in the X11 session while Jellyfin or YouTube remains running.
 Use the remote's Green button or Options → Quick Controls to open it; the
 on-screen keyboard types into the text field that was active before opening.
-Bass controls appear only when the system exposes an ALSA `Bass` control.
-The Back button returns from Flex
+The audio mixer discovers common ALSA `Bass`/`Low` and `Treble`/`High` mixer
+controls; tone adjustment is unavailable when the active hardware does not expose
+those controls. Stereo balance adjusts the left and right output channels together
+with master volume, and the output selector also moves active audio streams when
+possible. The on-screen keyboard is available from Quick Controls; focus a text
+field in the active app before opening it. The Back button returns from Flex
 Launcher submenus. If Green does nothing, test Options → Quick Controls and
 check `/tmp/dietpi-tv-overlay.log` for CEC color-key and overlay startup events.
 
