@@ -4,10 +4,7 @@
 
 # New Features and fixes for later versions
 
-- replace current Jellyfin implementation (fladder) with something better
-    - fladder currently has weird fullscreen behaviour
-    - pausing a movie in fladder results in it not being able to unpause anymore
-    - pressing home while watching a movie results in loss of the last timestamp
+- add persistent config across installs (for jellyfin url)
 - add Sponsorblock to youtube
 - add an app store system to easily install new apps (only the ones i manually add to the store to make compatible with that setup)
     - jellyfin
@@ -20,3 +17,5 @@
 - make the back button work in options menu on the remote (i have to move to the far right as of now to go back)
 - when a movie does not have the full screen ratio, the upper half of the led stays black the entire movie. maybe add smart detection if the movie doesnt fill up the screen and add less bright colors for that scenarios on the top
 - add a button somewhere in the options and maybe in a sub menu? to update the programm with the latest release / pre release
+- on screen keyboard? (in the overlay)
+- increase zoom of web pages like jellyfin (in the overlay) and maybe general in apps like youtube

@@ -107,9 +107,10 @@ This avoids the Fladder-specific fullscreen workaround and uses the standard
 Jellyfin web player. Existing Fladder installations are left untouched, but
 are no longer launched or configured by this installer. `launch-youtube`
 prefers VacuumTube and falls back to Chromium kiosk mode. The CEC bridge
-translates remote key codes into X11 key events through `xdotool` and closes
-the active app for the Home command; resume-position behavior on that close
-path still needs testing on the target device.
+translates remote key codes into X11 key events through `xdotool`; Blue and Red
+move focus forward and backward with Tab/Shift+Tab. The Home command closes the
+active app, so resume-position behavior on that close path still needs testing
+on the target device.
 
 The AV screen controls the default PipeWire sink using `pactl`. System Info
 reads system/network details from procfs, sysfs, `ip`, `iw`, `xrandr`, and USB

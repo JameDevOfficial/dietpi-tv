@@ -15,7 +15,7 @@ information, and optional Nanoleaf ambient lighting.
 - VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
-- HDMI-CEC key mapping and optional boot-to-launcher on TTY1.
+- HDMI-CEC remote mapping, including Blue/Red focus navigation, and optional boot-to-launcher on TTY1.
 
 See [`design.md`](design.md) for the installation phases, implementation
 details, assumptions, and system changes.

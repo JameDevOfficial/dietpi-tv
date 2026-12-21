@@ -36,6 +36,8 @@ KEYMAP = {
     "02": "Down",            # Down
     "03": "Left",            # Left
     "04": "Right",           # Right
+    "71": "Tab",             # Blue -> Next focusable control
+    "72": "shift+Tab",       # Red -> Previous focusable control
     "09": "HOME_MENU",       # Root Menu -> Close active app back to Flex Launcher
     "0a": "HOME_MENU",       # Setup Menu
     "0b": "HOME_MENU",       # Contents Menu
