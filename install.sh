@@ -23,7 +23,8 @@ generate_diagnostic_report() {
     local target_user="${TARGET_USER:-dietpi}"
     local target_home
     local target_uid
-    target_home=$(eval echo "~$target_user" 2>/dev/null || echo "/home/$target_user")
+    target_home=$(getent passwd "$target_user" | cut -d: -f6)
+    [[ -n "$target_home" ]] || target_home="/home/$target_user"
     target_uid=$(id -u "$target_user" 2>/dev/null || echo "1000")
 
     {
@@ -111,7 +112,11 @@ rm -rf /opt/limusic /usr/local/bin/launch-limusic
 # --- 1. Configuration ---
 DEFAULT_USER="dietpi"
 if ! id "$DEFAULT_USER" &>/dev/null; then
-    DEFAULT_USER=$(awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}' /etc/passwd || echo "dietpi")
+    DEFAULT_USER=$(awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}' /etc/passwd)
+fi
+if [[ -z "$DEFAULT_USER" ]]; then
+    err "No suitable TV user was found. Create a non-root user before running setup."
+    exit 1
 fi
 
 if [[ "$NON_INTERACTIVE" == "false" ]]; then
@@ -130,11 +135,19 @@ else
     ENABLE_AUTOSTART="y"
 fi
 
+if [[ -z "$TARGET_USER" || "$TARGET_USER" == -* || "$TARGET_USER" == *[!a-zA-Z0-9_.-]* ]]; then
+    err "Invalid Linux username: $TARGET_USER"
+    exit 1
+fi
 if ! id "$TARGET_USER" &>/dev/null; then
     log "Creating user $TARGET_USER..."
-    useradd -m -s /bin/bash "$TARGET_USER"
+    useradd -m -s /bin/bash -- "$TARGET_USER"
 fi
-TARGET_HOME=$(eval echo "~$TARGET_USER")
+TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
+    err "Could not resolve a home directory for $TARGET_USER."
+    exit 1
+fi
 TARGET_UID=$(id -u "$TARGET_USER")
 rm -f "$TARGET_HOME/.config/flex-launcher/assets/icons/limusic.png"
 
@@ -287,25 +300,7 @@ fi
 
 # --- 6. Install Fladder, Flatpak Permissions & mpv Video Scaling ---
 if flatpak info nl.jknaapen.fladder >/dev/null 2>&1; then
-    export NO_AT_BRIDGE=1
-    python3 -c 'import json,os; p=os.path.expanduser("~/.var/app/nl.jknaapen.fladder/data/fladder/shared_preferences.json"); d=json.load(open(p)); c=json.loads(d["flutter.clientSettings"]); c["position"]=json.dumps({"x":0.0,"y":0.0},separators=(",",":")); c["size"]=json.dumps({"x":1280.0,"y":720.0},separators=(",",":")); d["flutter.clientSettings"]=json.dumps(c,separators=(",",":")); json.dump(d,open(p,"w"),separators=(",",":"))' 2>/dev/null || true
-    (
-        for _ in \$(seq 1 30); do
-            if wmctrl -lx | grep -iq "fladder\\.fladder"; then
-                sleep 2.5
-                /usr/local/bin/tv-toggle-fullscreen --force
-                sleep 1.5
-                /usr/local/bin/tv-toggle-fullscreen --force
-                break
-            fi
-            sleep 0.5
-        done
-        while pgrep -f "nl.jknaapen.fladder" >/dev/null 2>&1; do
-            /usr/local/bin/tv-toggle-fullscreen --fix-offset
-            sleep 1
-        done
-    ) &
-    exec flatpak run --env=NO_AT_BRIDGE=1 --env=GTK_THEME=Adwaita-dark --filesystem=xdg-config/gtk-3.0:ro --socket=pulseaudio --filesystem=xdg-run/pipewire-0 --device=all nl.jknaapen.fladder "\$@"
+    skip "Fladder (native Jellyfin client) is already installed."
 else
     log "Installing Fladder (native Jellyfin client)..."
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo 2>&1 | tee -a "$LOG_FILE"
@@ -313,38 +308,65 @@ else
 fi
 
 if flatpak info nl.jknaapen.fladder >/dev/null 2>&1; then
-    export NO_AT_BRIDGE=1
-    export GTK_THEME=Adwaita:dark
-    (
-        sleep 1.2
-        SENT_F11=0
-        while pgrep -f "nl.jknaapen.fladder" >/dev/null 2>&1; do
-            WID=\$(wmctrl -lx | awk 'tolower(\$0) ~ /fladder/ {print \$1; exit}')
-            if [[ -n "\$WID" ]]; then
-                xprop -id "\$WID" -remove _GTK_FRAME_EXTENTS 2>/dev/null || true
-                STATE=\$(xprop -id "\$WID" _NET_WM_STATE 2>/dev/null || true)
-                if [[ "\$STATE" != *"_NET_WM_STATE_FULLSCREEN"* ]]; then
-                    wmctrl -i -a "\$WID" 2>/dev/null || true
-                    if [[ "\$SENT_F11" -lt 2 ]]; then
-                        xdotool key --window "\$WID" F11 2>/dev/null || true
-                        SENT_F11=\$((SENT_F11 + 1))
-                        sleep 0.4
-                    fi
-                    wmctrl -i -r "\$WID" -b add,fullscreen 2>/dev/null || true
-                fi
-            fi
-            sleep 1
-        done
-    ) &
-    exec flatpak run --env=NO_AT_BRIDGE=1 --env=GTK_THEME=Adwaita:dark --socket=pulseaudio --filesystem=xdg-run/pipewire-0 --device=all nl.jknaapen.fladder "\$@"
-else "",
-        width=width if outline else 0,
-        tags=tags,
+    flatpak override --system --device=all --socket=pulseaudio --filesystem=xdg-run/pipewire-0 nl.jknaapen.fladder 2>/dev/null || warn "Could not configure Fladder Flatpak permissions."
+
+    MPV_CONF_DIR="$TARGET_HOME/.var/app/nl.jknaapen.fladder/config/mpv"
+    mkdir -p "$MPV_CONF_DIR"
+    cat > "$MPV_CONF_DIR/mpv.conf" << 'EOF'
+profile=fast
+scale=spline36
+cscale=bilinear
+dscale=mitchell
+deinterlace=auto
+EOF
+    ok "Fladder Flatpak audio, device access, and mpv scaling configured."
+fi
+
+# Shared components used by the fullscreen Tk screens.
+mkdir -p /usr/local/lib
+cat > /usr/local/lib/tv_ui.py << 'PYEOF'
+#!/usr/bin/env python3
+import math
+import tkinter as tk
+
+AMBER = "#F59E0B"
+AMBER_SOFT = "#FBBF24"
+BG_CANVAS = "#0B0B0D"
+BG_CARD = "#18181D"
+BG_ELEVATED = "#24242B"
+BG_FOCUS = "#30240F"
+BORDER_SUB = "#34343E"
+CORAL = "#F87171"
+IVORY = "#F4F1EA"
+MINT = "#34D399"
+STONE = "#A8A298"
+
+
+def draw_rounded_rect(canvas, x1, y1, x2, y2, r=10, fill="", outline="", width=1, tags=()):
+    """Draw a rounded polygon on a Tk Canvas and return its item id."""
+    r = max(0.0, min(float(r), (x2 - x1) / 2, (y2 - y1) / 2))
+    if r == 0:
+        return canvas.create_rectangle(x1, y1, x2, y2, fill=fill, outline=outline, width=width, tags=tags)
+
+    corners = (
+        (x1 + r, y1 + r, 180, 270),
+        (x2 - r, y1 + r, 270, 360),
+        (x2 - r, y2 - r, 0, 90),
+        (x1 + r, y2 - r, 90, 180),
+    )
+    points = []
+    for cx, cy, begin, finish in corners:
+        for step in range(9):
+            angle = math.radians(begin + (finish - begin) * step / 8)
+            points.extend((cx + r * math.cos(angle), cy + r * math.sin(angle)))
+    return canvas.create_polygon(
+        *points, fill=fill, outline=outline, width=width,
+        smooth=True, splinesteps=12, tags=tags,
     )
 
 
 class RoundedCard(tk.Canvas):
-    """Canvas-backed container with genuine anti-aliased rounded corners."""
+    """Canvas-backed container with rounded corners."""
     def __init__(self, parent, radius=22, bg_color=BG_CARD, border_color=BORDER_SUB,
                  border_width=1.5, pad_x=24, pad_y=18, parent_bg=BG_CANVAS, **kwargs):
         super().__init__(parent, bg=parent_bg, highlightthickness=0, bd=0, **kwargs)
@@ -354,7 +376,6 @@ class RoundedCard(tk.Canvas):
         self.border_width = border_width
         self.pad_x = pad_x
         self.pad_y = pad_y
-
         self.inner = tk.Frame(self, bg=bg_color)
         self._win_id = self.create_window(pad_x, pad_y, window=self.inner, anchor="nw")
         self.bind("<Configure>", self._on_resize)
@@ -376,22 +397,20 @@ class RoundedCard(tk.Canvas):
             self.configure(height=req_h)
 
     def _on_resize(self, event):
-        w = max(10, event.width - self.pad_x * 2)
-        self.itemconfigure(self._win_id, width=w)
+        self.itemconfigure(self._win_id, width=max(10, event.width - self.pad_x * 2))
         self._redraw()
 
     def _redraw(self):
         self.delete("card_bg")
-        w = self.winfo_width()
-        h = self.winfo_height()
-        if w < 6 or h < 6:
+        width = self.winfo_width()
+        height = self.winfo_height()
+        if width < 6 or height < 6:
             return
         inset = max(1.0, self.border_width)
         draw_rounded_rect(
-            self, inset, inset, w - inset, h - inset,
-            r=self.radius, fill=self.bg_color,
-            outline=self.border_color, width=self.border_width,
-            tags=("card_bg",),
+            self, inset, inset, width - inset, height - inset,
+            r=self.radius, fill=self.bg_color, outline=self.border_color,
+            width=self.border_width, tags=("card_bg",),
         )
         self.tag_lower("card_bg")
 
@@ -408,7 +427,7 @@ class PillBadge(tk.Canvas):
         self.pad_x = pad_x
         self.pad_y = pad_y
         self.text_str = text
-        self.bind("<Configure>", lambda e: self._redraw())
+        self.bind("<Configure>", lambda _event: self._redraw())
         self.set_badge(text, fg, bg, border)
 
     def set_badge(self, text, fg=None, bg=None, border=None):
@@ -419,30 +438,31 @@ class PillBadge(tk.Canvas):
             self.bg_fill = bg
         if border is not None:
             self.border = border
-        approx_w = max(110, len(text) * 11 + self.pad_x * 2)
-        self.configure(width=approx_w, height=42)
+        self.configure(width=max(110, len(text) * 11 + self.pad_x * 2), height=42)
         self._redraw()
 
     def _redraw(self):
         self.delete("all")
-        w = self.winfo_width()
-        h = self.winfo_height()
-        if w < 10 or h < 10:
+        width = self.winfo_width()
+        height = self.winfo_height()
+        if width < 10 or height < 10:
             return
-        r = (h - 4) / 2.0
-        draw_rounded_rect(self, 2, 2, w - 2, h - 2, r=r, fill=self.bg_fill, outline=self.border, width=1.5)
-        self.create_text(w / 2.0, h / 2.0, text=self.text_str, fill=self.fg, font=self.font)
+        draw_rounded_rect(
+            self, 2, 2, width - 2, height - 2, r=(height - 4) / 2,
+            fill=self.bg_fill, outline=self.border, width=1.5,
+        )
+        self.create_text(width / 2, height / 2, text=self.text_str, fill=self.fg, font=self.font)
 
 
 class RoundedMeter(tk.Canvas):
-    """Smooth pill progress / slider bar."""
+    """Rounded progress or slider bar."""
     def __init__(self, parent, value=0.5, fill_color=AMBER, track_color=BG_ELEVATED,
                  parent_bg=BG_CARD, height=16):
         super().__init__(parent, bg=parent_bg, highlightthickness=0, bd=0, height=height)
         self.value = max(0.0, min(1.0, float(value)))
         self.fill_color = fill_color
         self.track_color = track_color
-        self.bind("<Configure>", lambda e: self._redraw())
+        self.bind("<Configure>", lambda _event: self._redraw())
 
     def set_value(self, value, fill_color=None):
         self.value = max(0.0, min(1.0, float(value)))
@@ -452,17 +472,23 @@ class RoundedMeter(tk.Canvas):
 
     def _redraw(self):
         self.delete("all")
-        w = self.winfo_width()
-        h = self.winfo_height()
-        if w < 8 or h < 6:
+        width = self.winfo_width()
+        height = self.winfo_height()
+        if width < 8 or height < 6:
             return
-        r = h / 2.0
-        draw_rounded_rect(self, 0, 0, w, h, r=r, fill=self.track_color, outline="")
-        fill_w = max(h, int(w * self.value)) if self.value > 0.01 else 0
-        if fill_w > 0:
-            draw_rounded_rect(self, 0, 0, min(w, fill_w), h, r=r, fill=self.fill_color, outline="")
-PYEOF
+        radius = height / 2
+        draw_rounded_rect(self, 0, 0, width, height, r=radius, fill=self.track_color, outline="")
+        fill_width = max(height, int(width * self.value)) if self.value > 0.01 else 0
+        if fill_width:
+            draw_rounded_rect(
+                self, 0, 0, min(width, fill_width), height,
+                r=radius, fill=self.fill_color, outline="",
+            )
 
+
+if __name__ == "__main__":
+    raise SystemExit("tv_ui is a shared module and is not an application")
+PYEOF
 # --- 8. Nanoleaf Ambient Daemon & 10-Foot Studio GUI ---
 log "Installing Nanoleaf X11 background daemon and 10-foot Options Studio GUI..."
 
