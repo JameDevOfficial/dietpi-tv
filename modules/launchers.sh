@@ -1,11 +1,13 @@
 # --- 10. Create Fullscreen & 1080p-Scaled App Launch Wrappers ---
 log "Updating application launch wrappers..."
 
-cat > /usr/local/bin/launch-jellyfin << EOF
+cat > /usr/local/bin/launch-jellyfin << 'EOF'
 #!/usr/bin/env bash
-export DISPLAY="\${DISPLAY:-:0}"
-export XDG_RUNTIME_DIR="/run/user/\$(id -u)"
-exec chromium --kiosk --start-fullscreen --force-device-scale-factor=1 --app="${JELLYFIN_URL}" --ozone-platform=x11 --enable-features=VaapiVideoDecoder --no-first-run --disable-infobars "\$@"
+set -e
+export DISPLAY="${DISPLAY:-:0}"
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export QT_QPA_PLATFORM=xcb
+exec flatpak run --system org.jellyfin.JellyfinDesktop --tv --fullscreen "$@"
 EOF
 
 cat > /usr/local/bin/launch-youtube << 'EOF'
@@ -21,4 +23,3 @@ else
 fi
 EOF
 chmod +x /usr/local/bin/launch-jellyfin /usr/local/bin/launch-youtube
-

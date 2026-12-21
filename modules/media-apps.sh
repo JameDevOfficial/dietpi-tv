@@ -34,5 +34,13 @@ else
     ok "VacuumTube installed."
 fi
 
-# --- 6. Jellyfin web client ---
-log "Using Chromium kiosk mode for Jellyfin web."
+# --- 6. Install Jellyfin Desktop (native ARM64-capable Flatpak client) ---
+log "Installing Jellyfin Desktop from Flathub..."
+JELLYFIN_DESKTOP_APP="org.jellyfin.JellyfinDesktop"
+flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+if flatpak info --system "$JELLYFIN_DESKTOP_APP" >/dev/null 2>&1; then
+    flatpak update --system --assumeyes "$JELLYFIN_DESKTOP_APP" 2>&1 | tee -a "$LOG_FILE"
+else
+    flatpak install --system --assumeyes flathub "$JELLYFIN_DESKTOP_APP" 2>&1 | tee -a "$LOG_FILE"
+fi
+ok "Jellyfin Desktop installed from Flathub."

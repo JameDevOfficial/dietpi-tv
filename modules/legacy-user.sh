@@ -17,14 +17,11 @@ if [[ "$NON_INTERACTIVE" == "false" ]]; then
     read -rp "Linux user for the TV session [$DEFAULT_USER]: " INPUT_USER
     TARGET_USER="${INPUT_USER:-$DEFAULT_USER}"
 
-    read -rp "Jellyfin Server URL (used by the Chromium web client) [http://localhost:8096]: " JELLYFIN_URL
-    JELLYFIN_URL="${JELLYFIN_URL:-http://localhost:8096}"
 
     read -rp "Enable automatic boot straight into Flex Launcher on TTY1? (y/n) [y]: " ENABLE_AUTOSTART
     ENABLE_AUTOSTART="${ENABLE_AUTOSTART:-y}"
 else
     TARGET_USER="$DEFAULT_USER"
-    JELLYFIN_URL="http://localhost:8096"
     ENABLE_AUTOSTART="y"
 fi
 
@@ -43,4 +40,3 @@ if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
 fi
 TARGET_UID=$(id -u "$TARGET_USER")
 rm -f "$TARGET_HOME/.config/flex-launcher/assets/icons/limusic.png"
-

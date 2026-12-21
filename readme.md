@@ -11,7 +11,8 @@ information, and optional Nanoleaf ambient lighting.
 ## Features
 
 - Flex Launcher menu with Jellyfin, YouTube, and an Options submenu.
-- Chromium kiosk mode for the Jellyfin web client.
+- Jellyfin Desktop, the native Qt/libmpv client, installed from Flathub and
+  launched in TV/fullscreen mode.
 - VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
@@ -39,7 +40,10 @@ sudo bash ./install.sh --update --pre-release
 ```
 
 Installation requires root and modifies the host. Interactive mode asks for a
-TV-session user, Jellyfin URL, and whether to enable TTY1 autostart.
+TV-session user and whether to enable TTY1 autostart. On first launch, Jellyfin
+Desktop asks you to connect to your server and sign in; use the TV remote for
+navigation, and attach a keyboard for the initial server address if needed. The
+installer does not place credentials or server data in the client profile.
 `--non-interactive` uses defaults but still performs the full installation; it
 is not a dry run. `--diagnose` collects system details into
 `/tmp/dietpi-tv-diagnostic.txt`. `--version` prints this installer's
@@ -88,6 +92,14 @@ it with a SHA-256 checksum. The updater verifies the checksum before running a
 downloaded release. Pre-releases are opt-in with `--pre-release`. The local
 build script uses the nearest Git tag (or `0.0.0-dev` if none exists) and
 inlines the modules in source phase order.
+
+Jellyfin Desktop is installed as the system Flatpak `org.jellyfin.JellyfinDesktop`
+from Flathub (including its ARM64 build) and launched with `--tv --fullscreen`.
+The CEC bridge maps the TV remote to keyboard input; remote navigation depends on
+the Jellyfin Desktop/Jellyfin Web TV-mode implementation and should be tested
+on the target device. Playback progress is sent to the Jellyfin server while
+watching, so a crash should retain the latest reported position; an abrupt power
+loss can still lose progress since the last server update.
 
 This validates Bash syntax only; it does not execute the script or validate
 embedded Python and generated configuration. The installer modifies boot,

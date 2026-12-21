@@ -24,17 +24,18 @@ The script performs these phases in source order:
    update-channel flags, then requires root for installation. It removes
    legacy LiMusic files.
 2. **User configuration** — selects `dietpi` or the first regular account,
-   prompts for the session user, Jellyfin URL, and TTY1 autostart, and creates
-   a missing target account. The target name is validated and its home is
-   resolved through the account database.
+   prompts for the session user and TTY1 autostart, and creates a missing target
+   account. The target name is validated and its home is resolved through the
+   account database. Jellyfin server setup is done in the client on first run.
 3. **Raspberry Pi boot and audio** — enables KMS, HDMI audio, and Wi-Fi in
    the boot config when available; removes legacy ALSA overrides.
 4. **Base packages and access** — installs X11, Openbox, Picom,
    PipeWire/WirePlumber, graphics, Python/Tk/Pillow/HID, Wi-Fi, CEC, Flatpak,
    and Chromium packages. Installs Python `mss` if absent; configures groups,
    Nanoleaf udev access, a runtime directory, and Xorg.
-5. **Media applications** — installs Flex Launcher and VacuumTube. Jellyfin
-   uses Chromium kiosk mode and does not install or configure Fladder.
+5. **Media applications** — installs Flex Launcher and VacuumTube, then
+   installs the stable Jellyfin Desktop Flatpak from Flathub. The app has an
+   ARM64 build and launches in TV/fullscreen mode.
 6. **Shared UI and Nanoleaf** — writes `/usr/local/lib/tv_ui.py`, the common
    Tk widget/theme module, then writes the Nanoleaf daemon and its fullscreen
    control screen.
@@ -102,15 +103,15 @@ The X11 session starts PipeWire, WirePlumber, Openbox, Picom, the CEC bridge,
 and Nanoleaf daemon. It attempts a 1920×1080 display mode and loops Flex
 Launcher if it exits.
 
-`launch-jellyfin` opens the configured Jellyfin URL in Chromium kiosk mode.
-This avoids the Fladder-specific fullscreen workaround and uses the standard
-Jellyfin web player. Existing Fladder installations are left untouched, but
-are no longer launched or configured by this installer. `launch-youtube`
-prefers VacuumTube and falls back to Chromium kiosk mode. The CEC bridge
-translates remote key codes into X11 key events through `xdotool`; Blue and Red
-move focus forward and backward with Tab/Shift+Tab. The Home command closes the
-active app, so resume-position behavior on that close path still needs testing
-on the target device.
+`launch-jellyfin` runs the system Flatpak `org.jellyfin.JellyfinDesktop` with
+`--tv --fullscreen`; connect to the Jellyfin server in the app on first launch.
+The CEC bridge translates remote key codes into X11 key events through
+`xdotool` (directions, select, back, playback, and Tab/Shift+Tab on Blue/Red).
+The Home command sends Alt+F4 to close the active app. Jellyfin Desktop reports
+playback progress to the server while playing, but a sudden power loss can lose
+progress since its last server report. The TV-mode web interface/remote behavior
+is client-version dependent and needs testing on the actual display and remote.
+`launch-youtube` prefers VacuumTube and falls back to Chromium kiosk mode.
 
 The AV screen controls the default PipeWire sink using `pactl`. System Info
 reads system/network details from procfs, sysfs, `ip`, `iw`, `xrandr`, and USB
@@ -121,9 +122,9 @@ enumeration.
 - Installation flags: `--diagnose` and `--non-interactive`; update flags:
   `--version`, `--check-update`, `--update`, and optional `--pre-release`.
   Unknown arguments are ignored.
-- Interactive values: target Linux username, Jellyfin URL, and TTY1 autostart.
-- Noninteractive defaults: selected default account, localhost Jellyfin URL,
-  and TTY1 autostart enabled.
+- Interactive values: target Linux username and TTY1 autostart. Jellyfin
+  server URL and credentials are entered in Jellyfin Desktop on first launch.
+- Noninteractive defaults: selected default account and TTY1 autostart enabled.
 - Platform: Debian/DietPi with `apt-get`, `dpkg`, systemd, ARM64-compatible
   app packages, and network access to package/release repositories.
 - Hardware/runtime: Raspberry Pi graphics/audio/Wi-Fi, `wlan0`, X11 on `:0`,

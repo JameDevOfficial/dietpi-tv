@@ -204,9 +204,8 @@ generate_diagnostic_report() {
         echo -e "\n--- APPS & CEC ---"
         dpkg -l | grep -E 'flex-launcher|vacuumtube|chromium|flatpak|openbox|picom|wmctrl|pipewire|libpam-systemd|cec-utils|xdotool|python3-tk|python3-hid|python3-pip|wpasupplicant|dhcpcd' || true
         flatpak list 2>&1 || true
-        flatpak override --system --show nl.jknaapen.fladder 2>&1 || true
-        cat "$target_home/.var/app/nl.jknaapen.fladder/config/mpv/mpv.conf" 2>/dev/null || true
-        pgrep -af 'Xorg|openbox|picom|pipewire|wireplumber|flex-launcher|cec-x11-bridge|nanoleaf-daemon|VacuumTube|fladder|chromium' || true
+        flatpak override --system --show org.jellyfin.JellyfinDesktop 2>&1 || true
+        pgrep -af 'Xorg|openbox|picom|pipewire|wireplumber|flex-launcher|cec-x11-bridge|nanoleaf-daemon|VacuumTube|jellyfin-desktop|chromium' || true
 
         echo -e "\n--- RECENT SETUP LOG ---"
         tail -n 30 "$LOG_FILE" 2>/dev/null || true
