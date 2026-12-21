@@ -35,6 +35,11 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
                   RELEASE_TAG: ${{ github.ref_name }}
               run: |
+                  prerelease_flags=()
+                  if [[ "$RELEASE_TAG" == *-* ]]; then
+                    prerelease_flags+=(--prerelease)
+                  fi
                   gh release create "$RELEASE_TAG" dist/install.sh dist/install.sh.sha256 \
                     --title "$RELEASE_TAG" \
-                    --generate-notes
+                    --generate-notes \
+                    "${prerelease_flags[@]}"

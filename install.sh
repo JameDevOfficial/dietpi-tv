@@ -4,7 +4,7 @@ set -Eeuo pipefail
 SCRIPT_PATH="$(realpath "$0")"
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$PROJECT_DIR/modules"
-INSTALLER_VERSION="0.1.0"
+INSTALLER_VERSION="0.1.0-rc1"
 GITHUB_REPOSITORY="${TV_SETUP_GITHUB_REPOSITORY:-JameDevOfficial/dietpi-tv}"
 INSTALLER_HOME="/usr/local/lib/dietpi-tv-setup"
 VERSION_DIR="/usr/local/share/dietpi-tv-setup"
@@ -48,33 +48,41 @@ resolve_github_repository() {
 
 fetch_latest_release() {
     local repository="$1"
-    local release_json release_metadata
+    local include_prerelease="${2:-false}"
+    local release_json release_metadata release_endpoint
     if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
         err "Update checks require curl and python3."
         return 1
     fi
-    if ! release_json=$(curl -fsSL "https://api.github.com/repos/${repository}/releases/latest"); then
-        err "Could not query the latest GitHub release for ${repository}."
+    if [[ "$include_prerelease" == "true" ]]; then
+        release_endpoint="https://api.github.com/repos/${repository}/releases?per_page=100"
+    else
+        release_endpoint="https://api.github.com/repos/${repository}/releases/latest"
+    fi
+    if ! release_json=$(curl -fsSL "$release_endpoint"); then
+        err "Could not query GitHub releases for ${repository}."
         return 1
     fi
-    if ! release_metadata=$(python3 -c 'import json,sys; r=json.load(sys.stdin); assets={x.get("name"):x for x in r.get("assets",[])}; a=assets.get("install.sh"); c=assets.get("install.sh.sha256"); print(r.get("tag_name", "")); print(a.get("browser_download_url", "") if a else ""); print(c.get("browser_download_url", "") if c else "")' <<< "$release_json"); then
+    if ! release_metadata=$(python3 -c 'import json,sys; data=json.load(sys.stdin); releases=data if isinstance(data,list) else [data]; include_prerelease=sys.argv[1]=="true"; r=next((x for x in releases if not x.get("draft") and (not include_prerelease or x.get("prerelease"))),None); assets={x.get("name"):x for x in (r or {}).get("assets",[])}; a=assets.get("install.sh"); c=assets.get("install.sh.sha256"); print((r or {}).get("tag_name", "")); print(a.get("browser_download_url", "") if a else ""); print(c.get("browser_download_url", "") if c else ""); print(str(bool((r or {}).get("prerelease",False))).lower())' "$include_prerelease" <<< "$release_json"); then
         err "GitHub returned invalid release metadata."
         return 1
     fi
     LATEST_TAG="${release_metadata%%$'\n'*}"
     release_metadata="${release_metadata#*$'\n'}"
     LATEST_INSTALLER_URL="${release_metadata%%$'\n'*}"
-    LATEST_CHECKSUM_URL="${release_metadata#*$'\n'}"
+    release_metadata="${release_metadata#*$'\n'}"
+    LATEST_CHECKSUM_URL="${release_metadata%%$'\n'*}"
+    LATEST_IS_PRERELEASE="${release_metadata#*$'\n'}"
     LATEST_VERSION="${LATEST_TAG#v}"
     if [[ -z "$LATEST_VERSION" || "$LATEST_INSTALLER_URL" != https://github.com/*/releases/download/*/install.sh || "$LATEST_CHECKSUM_URL" != https://github.com/*/releases/download/*/install.sh.sha256 ]]; then
-        err "The latest release does not contain the expected install.sh asset."
+        err "No matching GitHub release with the expected installer assets was found."
         return 1
     fi
 }
 
 check_for_update() {
     local repository="$1"
-    fetch_latest_release "$repository" || return 1
+    fetch_latest_release "$repository" "$USE_PRERELEASE" || return 1
     local installed_version="unknown"
     if [[ -r "$VERSION_DIR/VERSION" ]]; then
         installed_version=$(<"$VERSION_DIR/VERSION")
@@ -83,6 +91,8 @@ check_for_update() {
         printf 'DietPi TV setup is up to date (%s).\n' "$installed_version"
     elif [[ "$installed_version" == "unknown" ]]; then
         printf 'Latest release: %s (this installation has no recorded version; run --update to upgrade it).\n' "$LATEST_VERSION"
+    elif [[ "$LATEST_IS_PRERELEASE" == "true" ]]; then
+        printf 'Pre-release available: %s (installed: %s).\n' "$LATEST_VERSION" "$installed_version"
     else
         printf 'Update available: %s (installed: %s).\n' "$LATEST_VERSION" "$installed_version"
     fi
@@ -92,7 +102,7 @@ update_installer() {
     local repository="$1"
     shift
     local temporary_directory temporary_installer checksum_file expected_checksum actual_checksum installed_version="unknown"
-    fetch_latest_release "$repository" || return 1
+    fetch_latest_release "$repository" "$USE_PRERELEASE" || return 1
     if [[ -r "$VERSION_DIR/VERSION" ]]; then
         installed_version=$(<"$VERSION_DIR/VERSION")
     fi
@@ -124,9 +134,13 @@ update_installer() {
     chmod 755 "$temporary_installer"
     local forwarded_args=() arg status
     for arg in "$@"; do
-        [[ "$arg" == "--update" ]] || forwarded_args+=("$arg")
+        [[ "$arg" == "--update" || "$arg" == "--pre-release" ]] || forwarded_args+=("$arg")
     done
-    printf 'Starting DietPi TV setup %s...\n' "$LATEST_VERSION"
+    if [[ "$LATEST_IS_PRERELEASE" == "true" ]]; then
+        printf 'Starting DietPi TV setup pre-release %s...\n' "$LATEST_VERSION"
+    else
+        printf 'Starting DietPi TV setup %s...\n' "$LATEST_VERSION"
+    fi
     if bash "$temporary_installer" "${forwarded_args[@]}"; then
         status=0
     else
@@ -204,6 +218,7 @@ trap 'on_error $LINENO "$BASH_COMMAND" $?' ERR
 
 UPDATE_REQUESTED=false
 CHECK_UPDATE=false
+USE_PRERELEASE=false
 for arg in "$@"; do
     case "$arg" in
         --diagnose)
@@ -222,6 +237,9 @@ for arg in "$@"; do
             ;;
         --update)
             UPDATE_REQUESTED=true
+            ;;
+        --pre-release)
+            USE_PRERELEASE=true
             ;;
     esac
 done

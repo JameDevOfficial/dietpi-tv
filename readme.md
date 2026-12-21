@@ -31,6 +31,8 @@ sudo bash ./install.sh --diagnose
 sudo bash ./install.sh --version
 sudo bash ./install.sh --check-update
 sudo bash ./install.sh --update
+sudo bash ./install.sh --check-update --pre-release
+sudo bash ./install.sh --update --pre-release
 ```
 
 Installation requires root and modifies the host. Interactive mode asks for a
@@ -41,8 +43,10 @@ is not a dry run. `--diagnose` collects system details into
 version. `--check-update` checks the latest GitHub release, and `--update`
 downloads and runs its standalone installer (the full provisioning process,
 not a package-only update). Add `--non-interactive` to `--update` to skip
-prompts. Source checkouts need `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO` for the
-update commands unless an `origin` remote can be detected.
+prompts. Pre-releases are opt-in with `--pre-release` on either update
+command; ordinary checks and updates remain on the stable channel. Source
+checkouts need `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO` for update commands
+unless an `origin` remote can be detected.
 
 ## Platform assumptions
 
@@ -66,7 +70,9 @@ bash -n dist/install.sh
 ```
 
 Release versions live in [`VERSION`](VERSION). Bump it before release, then
-push a matching `v<VERSION>` tag (for example, `v0.1.0`). The GitHub Actions
+push a matching `v<VERSION>` tag (for example, `v0.1.0` or
+`v0.1.0-rc1`). Tags with a prerelease suffix are published as GitHub
+pre-releases. The GitHub Actions
 workflow builds and publishes the self-contained `install.sh` and its SHA-256
 checksum; the updater verifies the checksum before running a downloaded release.
 The build script inlines the modules in the same phase order used by the

@@ -132,10 +132,13 @@ the implementation.
 `VERSION` is the installer release version. GitHub releases use matching
 `v<VERSION>` tags and attach a bundled `install.sh` asset. The release workflow
 validates the tag, runs Bash syntax checks, builds the standalone asset and
-SHA-256 checksum, and publishes generated release notes. The updater verifies
-the checksum before executing a downloaded asset. `--version` prints the current installer
-version; `--check-update` queries the latest GitHub release; and `--update`
-downloads that asset and runs the full provisioning process. Installed
+SHA-256 checksum, and publishes generated release notes. Version tags with a
+prerelease suffix are published as GitHub prereleases. The updater verifies the
+checksum before executing a downloaded asset. `--version` prints the current
+installer version; `--check-update` queries the latest stable GitHub release;
+and `--update` downloads that asset and runs the full provisioning process.
+Add `--pre-release` to either update command to opt into the latest prerelease.
+Installed
 version/repository metadata is stored under `/usr/local/share/dietpi-tv-setup`
 and the canonical installer (plus source modules for checkout installs) under
 `/usr/local/lib/dietpi-tv-setup`. The update command therefore retains the
