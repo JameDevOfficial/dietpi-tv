@@ -12,7 +12,7 @@ fi
 [[ -s "$ICON_DIR/youtube.png" ]]  || curl -fsSL "https://upload.wikimedia.org/wikipedia/commons/thumb/0/09/YouTube_full-color_icon_%282017%29.svg/512px-YouTube_full-color_icon_%282017%29.svg.png" -o "$ICON_DIR/youtube.png" 2>/dev/null || true
 
 # Regenerate cohesive Obsidian & Warm Amber pill icons for all Options tiles
-rm -f "$ICON_DIR"/{options,nanoleaf,sysinfo,wifi,settings,reboot,power,back}.png
+rm -f "$ICON_DIR"/{options,nanoleaf,sysinfo,wifi,settings,reboot,power,back,jellium}.png
 python3 - "$ICON_DIR" << 'PYEOF'
 import math, os, sys
 from PIL import Image, ImageDraw
@@ -66,7 +66,7 @@ def make_tile(path, bg_fill, border_col, accent_col, shape):
     img.save(path, "PNG")
 
 # Keep Jellyfin & YouTube if downloaded cleanly; otherwise synthesize
-for name, col, shp in [("jellyfin.png", (107, 79, 187, 255), "jellyfin"), ("jellium.png", (40, 117, 140, 255), "jellyfin"), ("youtube.png", (215, 38, 38, 255), "youtube")]:
+for name, col, shp in [("jellyfin.png", (107, 79, 187, 255), "jellyfin"), ("fladder.png", (40, 117, 140, 255), "jellyfin"), ("youtube.png", (215, 38, 38, 255), "youtube")]:
     p = os.path.join(icon_dir, name)
     valid = False
     if os.path.exists(p) and os.path.getsize(p) > 500:
@@ -101,18 +101,10 @@ FONT_PATH="$FLEX_CFG_DIR/assets/fonts/OpenSans-Regular.ttf"
 TEST_CLIENT_ENTRIES="Entry1=Jellyfin Desktop;${ICON_DIR}/jellyfin.png;/usr/local/bin/launch-jellyfin"
 TEST_CLIENT_INDEX=2
 if flatpak info --system nl.jknaapen.fladder >/dev/null 2>&1; then
-    TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Fladder;${ICON_DIR}/jellium.png;/usr/local/bin/launch-fladder"
+    TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Fladder;${ICON_DIR}/fladder.png;/usr/local/bin/launch-fladder"
     ((TEST_CLIENT_INDEX += 1))
 fi
-if [[ -x /opt/jellium/JelliumDesktop.AppImage ]]; then
-    TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Jellium (experimental);${ICON_DIR}/jellium.png;/usr/local/bin/launch-jellium"
-    ((TEST_CLIENT_INDEX += 1))
-fi
-if command -v kodi >/dev/null 2>&1; then
-    TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Kodi (add-on setup required);${ICON_DIR}/jellium.png;/usr/local/bin/launch-kodi"
-    ((TEST_CLIENT_INDEX += 1))
-fi
-TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Jellyfin Vue (HTTPS);${ICON_DIR}/jellium.png;/usr/local/bin/launch-jellyfin-vue"
+TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Back;${ICON_DIR}/back.png;:back"
 
 cat > "$FLEX_CFG_DIR/config.ini" << EOF
 [General]
@@ -177,7 +169,6 @@ Entry3=Options;${ICON_DIR}/options.png;:submenu Options
 
 [Jellyfin Clients]
 ${TEST_CLIENT_ENTRIES}
-Entry${TEST_CLIENT_INDEX}=Back;${ICON_DIR}/back.png;:back
 
 [Options]
 Entry1=Nanoleaf LEDs;${ICON_DIR}/nanoleaf.png;/usr/local/bin/tv-nanoleaf

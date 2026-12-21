@@ -11,18 +11,12 @@ information, and optional Nanoleaf ambient lighting.
 ## Features
 
 - Flex Launcher’s **Test Jellyfin Clients** submenu keeps Jellyfin Desktop as
-  the fallback and lists installed optional clients: Fladder, Jellium, and Kodi.
-  Jellyfin Vue is also listed and opens in Chromium.
+  the fallback and lists Fladder when that optional ARM64 Flatpak is installed.
 - Jellyfin Desktop, the native Qt/libmpv client, installed from Flathub and
   launched in TV/fullscreen mode.
-- Optional Fladder (ARM64 Flathub) and Kodi (Debian/DietPi package) installs
-  for remote-navigation testing. Kodi requires the Jellyfin add-on before it can
-  connect to a Jellyfin server.
-- Optional Jellium Desktop ARM64 nightly for remote-navigation testing; it is
-  unofficial, downloaded only on opt-in, and verified against GitHub’s artifact
-  SHA-256 before installation.
-- Jellyfin Vue, a hosted experimental client at `jf-vue.pages.dev`; the Jellyfin
-  server must use HTTPS.
+- Optional Fladder from Flathub, with a fullscreen X11 launch wrapper for TV use.
+- Setup removes the retired Kodi and Jellium clients and their launchers; it does
+  not automatically remove shared dependencies or user profile data.
 - VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
@@ -33,7 +27,7 @@ information, and optional Nanoleaf ambient lighting.
   Nanoleaf, zoom, a full on-screen keyboard, detailed audio settings, and app controls.
 
 The overlay works in the X11 session while a tracked Jellyfin Desktop, Fladder,
-Jellium, Kodi, Jellyfin Vue, or YouTube client remains running.
+or YouTube client remains running.
 Use the remote's Green button or Options → Quick Controls to open it; the
 on-screen keyboard types into the text field that was active before opening.
 The audio mixer discovers common ALSA `Bass`/`Low` and `Treble`/`High` mixer
@@ -67,42 +61,19 @@ sudo bash ./install.sh --check-update --pre-release
 sudo bash ./install.sh --update --pre-release
 ```
 
-Installation requires root and modifies the host. Interactive mode offers
-Fladder, Kodi, and the optional Jellium Desktop ARM64 nightly, all defaulting to
-no. For a non-interactive source install, opt in with any combination of
-`INSTALL_FLADDER=true`, `INSTALL_KODI_CLIENT=true`, and `INSTALL_JELLIUM=true`,
-for example:
+Installation requires root and modifies the host. Interactive mode optionally
+offers Fladder, defaulting to no. To install/update it during a non-interactive
+source install, use:
 
 ```sh
-sudo env INSTALL_FLADDER=true INSTALL_KODI_CLIENT=true bash ./installer.sh --non-interactive
+sudo env INSTALL_FLADDER=true bash ./installer.sh --non-interactive
 ```
 
-Jellium is an unofficial nightly fetched from `nightly.link` (the unauthenticated
-GitHub Actions artifact-download endpoint returns 401); its SHA-256 is checked
-against GitHub’s public artifact metadata before installation. The AppImage
-archive is about 350 MB and needs additional temporary disk space. Fladder comes
-from Flathub and Kodi from the configured apt repositories. Only installed
-Fladder/Jellium/Kodi clients are listed in the submenu. Jellyfin Desktop remains
-available, and Jellyfin Vue is always listed. Each app keeps its own server
-connection/sign-in state; the installer does not place credentials into client
-profiles.
-
-Kodi needs a one-time, remote-controllable setup before it is a Jellyfin client:
-open Kodi **Settings → File manager → Add source**, enter
-`https://kodi.jellyfin.org`, and name the source (for example, `Jellyfin Repo`).
-Then open **Settings → Add-ons → Install from zip file**, select that source,
-and install `repository.jellyfin.kodi.zip`. If prompted, enable **Unknown
-sources** in Add-ons settings. Next choose **Install from repository → Jellyfin
-Kodi Add-ons → Video add-ons** and install either **JellyCon** (streaming-style
-browsing) or **Jellyfin for Kodi** (syncs selected libraries into Kodi’s local
-library). Launch the chosen add-on and follow its server/sign-in wizard. These
-steps follow the [official Jellyfin Kodi guide](https://jellyfin.org/docs/general/clients/kodi/).
-Jellyfin Vue uses the hosted `https://jf-vue.pages.dev` app and requires an HTTPS
-Jellyfin server; it is an experimental third-party web client, not a locally
-installed app.
-
-`--non-interactive` uses defaults but still performs the full installation; it
-is not a dry run.
+Fladder comes from Flathub. The setup retains Jellyfin Desktop as the fallback,
+removes the retired Kodi packages and Jellium files/installer, and removes their
+launcher scripts. It leaves shared apt dependencies, Kodi user settings, and
+browser profiles untouched. `--non-interactive` uses defaults but still performs
+the full installation; it is not a dry run.
 `--diagnose` collects system details into
 `/tmp/dietpi-tv-diagnostic.txt`. `--version` prints this installer's
 version. `--check-update` checks the latest GitHub release, and `--update`
@@ -161,18 +132,11 @@ modules in source phase order.
 
 Jellyfin Desktop is installed as the system Flatpak `org.jellyfin.JellyfinDesktop`
 from Flathub (including its ARM64 build) and remains available in the **Test
-Jellyfin Clients** submenu. Fladder is an optional ARM64 Flathub app; Kodi is
-optional and needs its Jellyfin add-on configured once. Jellium is an optional,
-unofficial ARM64 AppImage downloaded from the public `nightly.link` artifact
-mirror; the installer compares the archive’s SHA-256 with GitHub’s public
-artifact digest before installing under `/opt/jellium`. The latest-successful
-workflow metadata and downloadable mirror artifact can race if upstream publishes
-another build during installation; the digest check fails closed in that case.
-Jellyfin Vue is always offered through Chromium at `https://jf-vue.pages.dev`,
-which requires HTTPS on the Jellyfin server. Use the submenu to compare clients
-without removing Jellyfin Desktop. The CEC bridge maps the TV remote to keyboard
-input; remote navigation depends on the selected client and should be tested on
-the target device. Playback progress is sent to
+Jellyfin Clients** submenu. Fladder is the only optional alternative and is
+installed as an ARM64 Flathub app; its launcher requests the standard X11
+fullscreen state without changing display scaling. The CEC bridge maps the TV
+remote to keyboard input; remote navigation depends on the selected client and
+should be tested on the target device. Playback progress is sent to
 the Jellyfin server while watching, so a crash should retain the latest reported
 position; an abrupt power
 loss can still lose progress since the last server update.

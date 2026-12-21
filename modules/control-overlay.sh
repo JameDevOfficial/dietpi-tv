@@ -615,7 +615,7 @@ class ControlOverlay(tk.Tk):
 
     def restart_app(self):
         kind, pid = read_app_state()
-        if kind not in ("jellyfin", "fladder", "jellium", "kodi", "vue", "youtube") or pid <= 0 or not self.target_window:
+        if kind not in ("jellyfin", "fladder", "youtube") or pid <= 0 or not self.target_window:
             self.status.configure(text="No tracked media app to restart")
             return
         command(["wmctrl", "-ic", str(self.target_window)])
@@ -639,9 +639,6 @@ class ControlOverlay(tk.Tk):
         executables = {
             "jellyfin": "/usr/local/bin/launch-jellyfin",
             "fladder": "/usr/local/bin/launch-fladder",
-            "jellium": "/usr/local/bin/launch-jellium",
-            "kodi": "/usr/local/bin/launch-kodi",
-            "vue": "/usr/local/bin/launch-jellyfin-vue",
             "youtube": "/usr/local/bin/launch-youtube",
         }
         executable = executables[launch_kind]

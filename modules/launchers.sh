@@ -28,78 +28,26 @@ cleanup() {
 }
 trap cleanup EXIT
 (
-    for _attempt in {1..60}; do
-        window=$(xdotool search --onlyvisible --class nl.jknaapen.fladder 2>/dev/null | tail -n 1 || true)
+    for _attempt in {1..80}; do
+        window=$(xdotool search --onlyvisible --class '.*[Ff]ladder.*' 2>/dev/null | tail -n 1 || true)
+        if [[ -z "$window" ]]; then
+            window=$(xdotool search --onlyvisible --name '.*[Ff]ladder.*' 2>/dev/null | tail -n 1 || true)
+        fi
         if [[ -n "$window" ]]; then
-            wmctrl -ir "$window" -b add,fullscreen
-            exit
+            if wmctrl -ir "$window" -b add,fullscreen; then
+                sleep 0.75
+                wmctrl -ir "$window" -b add,fullscreen || true
+                exit
+            fi
         fi
         sleep 0.25
     done
+    printf '%s Fladder fullscreen window not found. Visible windows:\n' "$(date -Is)" >> /tmp/dietpi-tv-fladder.log
+    wmctrl -lxG >> /tmp/dietpi-tv-fladder.log 2>&1 || true
 ) &
 flatpak run --system nl.jknaapen.fladder "$@"
 EOF
 
-cat > /usr/local/bin/launch-kodi << 'EOF'
-#!/usr/bin/env bash
-export DISPLAY="${DISPLAY:-:0}"
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-APP_STATE="${XDG_RUNTIME_DIR}/tv-current-app"
-APP_STATE_VALUE="kodi|$$"
-printf '%s\n' "$APP_STATE_VALUE" > "$APP_STATE"
-cleanup() {
-    [[ -r "$APP_STATE" && "$(<"$APP_STATE")" == "$APP_STATE_VALUE" ]] && rm -f "$APP_STATE"
-}
-trap cleanup EXIT
-kodi --standalone --fullscreen "$@"
-EOF
-
-cat > /usr/local/bin/launch-jellyfin-vue << 'EOF'
-#!/usr/bin/env bash
-export DISPLAY="${DISPLAY:-:0}"
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-APP_STATE="${XDG_RUNTIME_DIR}/tv-current-app"
-APP_STATE_VALUE="vue|$$"
-printf '%s\n' "$APP_STATE_VALUE" > "$APP_STATE"
-cleanup() {
-    [[ -r "$APP_STATE" && "$(<"$APP_STATE")" == "$APP_STATE_VALUE" ]] && rm -f "$APP_STATE"
-}
-trap cleanup EXIT
-mkdir -p "${HOME}/.config/chromium-jellyfin-vue"
-chromium --kiosk --start-fullscreen --force-device-scale-factor=1 \
-    --user-data-dir="${HOME}/.config/chromium-jellyfin-vue" \
-    --app="https://jf-vue.pages.dev" --ozone-platform=x11 "$@"
-EOF
-
-cat > /usr/local/bin/launch-jellium << 'EOF'
-#!/usr/bin/env bash
-export DISPLAY="${DISPLAY:-:0}"
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-export TMPDIR="${TMPDIR:-/var/tmp}"
-APP_STATE="${XDG_RUNTIME_DIR}/tv-current-app"
-APP_STATE_VALUE="jellium|$$"
-APPIMAGE="/opt/jellium/JelliumDesktop.AppImage"
-if [[ ! -x "$APPIMAGE" ]]; then
-    echo "Jellium is not installed; rerun setup and opt in to the experimental Jellium client." >&2
-    exit 1
-fi
-printf '%s\n' "$APP_STATE_VALUE" > "$APP_STATE"
-cleanup() {
-    [[ -r "$APP_STATE" && "$(<"$APP_STATE")" == "$APP_STATE_VALUE" ]] && rm -f "$APP_STATE"
-}
-trap cleanup EXIT
-(
-    for _attempt in {1..60}; do
-        window=$(xdotool search --onlyvisible --class net.nullsum.JelliumDesktop 2>/dev/null | tail -n 1 || true)
-        if [[ -n "$window" ]]; then
-            wmctrl -ir "$window" -b add,fullscreen
-            exit
-        fi
-        sleep 0.25
-    done
-) &
-"$APPIMAGE" --appimage-extract-and-run "$@"
-EOF
 
 cat > /usr/local/bin/launch-youtube << 'EOF'
 #!/usr/bin/env bash
@@ -120,4 +68,5 @@ else
     chromium --kiosk --start-fullscreen --force-device-scale-factor=1 --app="https://www.youtube.com/tv" --user-agent="Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/85.0.4183.93 TV Safari/537.36" --ozone-platform=x11 --enable-features=VaapiVideoDecoder "$@"
 fi
 EOF
-chmod +x /usr/local/bin/launch-jellyfin /usr/local/bin/launch-fladder /usr/local/bin/launch-kodi /usr/local/bin/launch-jellyfin-vue /usr/local/bin/launch-jellium /usr/local/bin/launch-youtube
+rm -f /usr/local/bin/launch-kodi /usr/local/bin/launch-jellyfin-vue /usr/local/bin/launch-jellium
+chmod +x /usr/local/bin/launch-jellyfin /usr/local/bin/launch-fladder /usr/local/bin/launch-youtube
