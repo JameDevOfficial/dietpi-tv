@@ -144,21 +144,21 @@ class ControlOverlay(tk.Tk):
         self.panel_height = max(1, min(500, self.screen_height - 20))
         self.geometry(f"{self.screen_width}x{self.panel_height}+0+{self.screen_height - self.panel_height}")
 
-        self.panel = tk.Frame(self, bg=BG_CANVAS, padx=44, pady=22)
+        self.panel = tk.Frame(self, bg=BG_CANVAS, padx=36, pady=12)
         self.panel.pack(fill="both", expand=True)
         self.header = tk.Frame(self.panel, bg=BG_CANVAS)
-        self.header.pack(fill="x", pady=(0, 16))
+        self.header.pack(fill="x", pady=(0, 8))
         title_block = tk.Frame(self.header, bg=BG_CANVAS)
         title_block.pack(side="left")
-        tk.Label(title_block, text="FLEXOS  /  QUICK SETTINGS", font=("DejaVu Sans", 12, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
-        self.page_title = tk.Label(title_block, text="Quick controls", font=("DejaVu Sans", 25, "bold"), fg=IVORY, bg=BG_CANVAS)
-        self.page_title.pack(anchor="w", pady=(2, 0))
-        self.status = tk.Label(self.header, text="", font=("DejaVu Sans", 13), fg=STONE, bg=BG_CANVAS, anchor="e", justify="right")
+        tk.Label(title_block, text="FLEXOS  /  QUICK SETTINGS", font=("DejaVu Sans", 10, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
+        self.page_title = tk.Label(title_block, text="Quick controls", font=("DejaVu Sans", 21, "bold"), fg=IVORY, bg=BG_CANVAS)
+        self.page_title.pack(anchor="w", pady=(1, 0))
+        self.status = tk.Label(self.header, text="", font=("DejaVu Sans", 11), fg=STONE, bg=BG_CANVAS, anchor="e", justify="right")
         self.status.pack(side="right", padx=(18, 0))
         self.content = tk.Frame(self.panel, bg=BG_CANVAS)
         self.content.pack(fill="both", expand=True)
-        self.footer = tk.Label(self.panel, text="GREEN / BACK  Close     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Select", font=("DejaVu Sans", 12, "bold"), fg=STONE, bg=BG_CANVAS, anchor="w")
-        self.footer.pack(fill="x", pady=(10, 0))
+        self.footer = tk.Label(self.panel, text="GREEN / BACK  Close     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Select", font=("DejaVu Sans", 10, "bold"), fg=STONE, bg=BG_CANVAS, anchor="w")
+        self.footer.pack(fill="x", pady=(5, 0))
 
         self.refresh_status()
         self.show_controls()
@@ -272,7 +272,7 @@ class ControlOverlay(tk.Tk):
         self.clear_content()
         self.control_buttons = {}
         card_row = tk.Frame(self.content, bg=BG_CANVAS)
-        card_row.pack(fill="both", expand=True, pady=(0, 12))
+        card_row.pack(fill="both", expand=True, pady=(0, 6))
         groups = [
             ("SOUND", "SYSTEM OUTPUT", [
                 ("volume_down", f"−\n{self.volume}%", lambda: self.change_volume(-5)),
@@ -299,16 +299,16 @@ class ControlOverlay(tk.Tk):
         button_rows = [[], [], []]
         for group_index, (heading, detail, controls) in enumerate(groups):
             card_row.grid_columnconfigure(group_index, weight=1, uniform="control-card")
-            card = tk.Frame(card_row, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_SUB, padx=16, pady=14)
-            card.grid(row=0, column=group_index, sticky="nsew", padx=7, pady=4)
-            tk.Label(card, text=heading, font=("DejaVu Sans", 12, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
-            tk.Label(card, text=detail, font=("DejaVu Sans", 10), fg=STONE, bg=BG_CARD).pack(anchor="w", pady=(2, 10))
+            card = tk.Frame(card_row, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_SUB, padx=10, pady=8)
+            card.grid(row=0, column=group_index, sticky="nsew", padx=5, pady=2)
+            tk.Label(card, text=heading, font=("DejaVu Sans", 10, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
+            tk.Label(card, text=detail, font=("DejaVu Sans", 9), fg=STONE, bg=BG_CARD).pack(anchor="w", pady=(1, 5))
             control_row = tk.Frame(card, bg=BG_CARD)
             control_row.pack(fill="both", expand=True)
             for control_index, (name, label, action) in enumerate(controls):
                 control_row.grid_rowconfigure(control_index, weight=1, uniform=f"card-{group_index}")
                 button = self.make_button(control_row, label, action, control_index, group_index, font_size=15)
-                button.grid(row=control_index, column=0, sticky="nsew", padx=3, pady=4, ipady=7)
+                button.grid(row=control_index, column=0, sticky="nsew", padx=2, pady=2, ipady=3)
                 button_rows[control_index].append(button)
                 self.control_buttons[name] = button
 
@@ -324,8 +324,8 @@ class ControlOverlay(tk.Tk):
         action_row = []
         for col, (label, action) in enumerate(actions):
             action_frame.grid_columnconfigure(col, weight=1, uniform="app-actions")
-            button = self.make_button(action_frame, label, action, 3, col, font_size=14)
-            button.grid(row=0, column=col, sticky="nsew", padx=5, pady=4, ipady=5)
+            button = self.make_button(action_frame, label, action, 3, col, font_size=12)
+            button.grid(row=0, column=col, sticky="nsew", padx=3, pady=2, ipady=2)
             action_row.append(button)
         button_rows.append(action_row)
         self.set_button_rows(button_rows)
