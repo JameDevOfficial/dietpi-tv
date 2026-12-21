@@ -114,7 +114,6 @@ class ControlOverlay(tk.Tk):
         self.title(TITLE)
         self.configure(bg=BG_CANVAS)
         self.attributes("-topmost", True)
-        self.overrideredirect(True)
         self.bind("<Alt-F4>", lambda _event: self.close())
         self.bind_all("<KeyPress>", self.on_key)
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -142,19 +141,24 @@ class ControlOverlay(tk.Tk):
 
         self.screen_width = self.winfo_screenwidth()
         self.screen_height = self.winfo_screenheight()
-        self.panel_height = max(1, min(430, self.screen_height - 20))
+        self.panel_height = max(1, min(500, self.screen_height - 20))
         self.geometry(f"{self.screen_width}x{self.panel_height}+0+{self.screen_height - self.panel_height}")
 
-        self.panel = tk.Frame(self, bg=BG_CANVAS, padx=34, pady=16)
+        self.panel = tk.Frame(self, bg=BG_CANVAS, padx=44, pady=22)
         self.panel.pack(fill="both", expand=True)
         self.header = tk.Frame(self.panel, bg=BG_CANVAS)
-        self.header.pack(fill="x", pady=(0, 12))
-        tk.Label(self.header, text="QUICK CONTROLS", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=BG_CANVAS).pack(side="left")
-        self.status = tk.Label(self.header, text="", font=("DejaVu Sans", 13), fg=STONE, bg=BG_CANVAS)
-        self.status.pack(side="left", padx=24)
-        tk.Label(self.header, text="GREEN: Close overlay  •  BACK: Close overlay  •  Arrows / OK: Navigate", font=("DejaVu Sans", 12), fg=STONE, bg=BG_CANVAS).pack(side="right")
+        self.header.pack(fill="x", pady=(0, 16))
+        title_block = tk.Frame(self.header, bg=BG_CANVAS)
+        title_block.pack(side="left")
+        tk.Label(title_block, text="FLEXOS  /  QUICK SETTINGS", font=("DejaVu Sans", 12, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
+        self.page_title = tk.Label(title_block, text="Quick controls", font=("DejaVu Sans", 25, "bold"), fg=IVORY, bg=BG_CANVAS)
+        self.page_title.pack(anchor="w", pady=(2, 0))
+        self.status = tk.Label(self.header, text="", font=("DejaVu Sans", 13), fg=STONE, bg=BG_CANVAS, anchor="e", justify="right")
+        self.status.pack(side="right", padx=(18, 0))
         self.content = tk.Frame(self.panel, bg=BG_CANVAS)
         self.content.pack(fill="both", expand=True)
+        self.footer = tk.Label(self.panel, text="GREEN / BACK  Close     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Select", font=("DejaVu Sans", 12, "bold"), fg=STONE, bg=BG_CANVAS, anchor="w")
+        self.footer.pack(fill="x", pady=(10, 0))
 
         self.refresh_status()
         self.show_controls()
@@ -173,7 +177,11 @@ class ControlOverlay(tk.Tk):
     def raise_overlay(self):
         if self.closing:
             return
+        self.deiconify()
         self.lift()
+        window = command(["xdotool", "search", "--onlyvisible", "--name", f"^{TITLE}$"], timeout=1)
+        if window and window.returncode == 0 and window.stdout.strip():
+            command(["wmctrl", "-ia", window.stdout.strip().splitlines()[-1]], timeout=1)
         self.focus_force()
         self.focus_selected()
 
@@ -187,9 +195,9 @@ class ControlOverlay(tk.Tk):
             for c, button in enumerate(buttons):
                 focused = r == self.focus_row and c == self.focus_col
                 button.configure(
-                    bg=AMBER if focused else BG_CARD,
+                    bg=AMBER if focused else "#22242C",
                     fg=BG_CANVAS if focused else IVORY,
-                    highlightbackground=AMBER if focused else BORDER_SUB,
+                    highlightbackground=AMBER if focused else "#3B3E49",
                     highlightcolor=AMBER if focused else BORDER_SUB,
                     relief="solid" if focused else "flat",
                 )
@@ -211,16 +219,16 @@ class ControlOverlay(tk.Tk):
             text=label,
             command=action,
             font=("DejaVu Sans", font_size, "bold"),
-            bg=BG_CARD,
+            bg="#22242C",
             fg=IVORY,
             activebackground=AMBER,
             activeforeground=BG_CANVAS,
             highlightthickness=2,
-            highlightbackground=BORDER_SUB,
+            highlightbackground="#3B3E49",
             highlightcolor=AMBER,
             bd=0,
             relief="flat",
-            wraplength=max(120, int(self.screen_width / 5)),
+            wraplength=max(90, int(self.screen_width / 10)),
             takefocus=0,
         )
         button.bind("<Button-1>", lambda _event, r=row, c=col: self.set_focus(r, c))
@@ -257,38 +265,71 @@ class ControlOverlay(tk.Tk):
         self.geometry(f"{self.screen_width}x{self.panel_height}+0+{self.screen_height - self.panel_height}")
 
     def show_controls(self):
-        self.resize_panel(430)
+        self.resize_panel(500)
         self.keyboard_mode = False
+        self.page_title.configure(text="Quick controls")
+        self.footer.configure(text="GREEN / BACK  Close     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Select")
         self.clear_content()
-        specs = [
-            [("Volume −", lambda: self.change_volume(-5)), ("Volume +", lambda: self.change_volume(5)), ("Mute / Unmute", self.toggle_mute), ("LEDs: Off / Mirror", self.toggle_leds)],
+        self.control_buttons = {}
+        card_row = tk.Frame(self.content, bg=BG_CANVAS)
+        card_row.pack(fill="both", expand=True, pady=(0, 12))
+        groups = [
+            ("SOUND", "SYSTEM OUTPUT", [
+                ("volume_down", f"−\n{self.volume}%", lambda: self.change_volume(-5)),
+                ("volume_up", f"+\n{self.volume}%", lambda: self.change_volume(5)),
+                ("mute", "Unmute" if self.muted else "Mute", self.toggle_mute),
+            ]),
+            ("AMBIENT LIGHTS", "NANOLEAF", [
+                ("led_down", f"Brightness −\n{self.led_brightness}%", lambda: self.change_led_brightness(-5)),
+                ("led_up", f"Brightness +\n{self.led_brightness}%", lambda: self.change_led_brightness(5)),
+                ("led_mode", "Turn lights on" if self.led_mode == "off" else "Lights off", self.toggle_leds),
+            ]),
+            ("DISPLAY", "CLIENT ZOOM", [
+                ("zoom_down", "Zoom out", lambda: self.zoom("ctrl+minus")),
+                ("zoom_up", "Zoom in", lambda: self.zoom("ctrl+plus")),
+                ("zoom_reset", "Reset zoom", lambda: self.zoom("ctrl+0")),
+            ]),
         ]
         if self.bass_available:
-            specs.extend([
-                [("LED Brightness −", lambda: self.change_led_brightness(-5)), ("LED Brightness +", lambda: self.change_led_brightness(5)), ("Bass −", lambda: self.change_bass(-5)), ("Bass +", lambda: self.change_bass(5))],
-                [("Zoom −", lambda: self.zoom("ctrl+minus")), ("Zoom +", lambda: self.zoom("ctrl+plus")), ("Zoom Reset", lambda: self.zoom("ctrl+0")), ("On-screen Keyboard", self.show_keyboard)],
-                [("Hide to Launcher", self.hide_app), ("Restart App", self.restart_app), ("Close Overlay", self.close)],
-            ])
-        else:
-            specs.extend([
-                [("LED Brightness −", lambda: self.change_led_brightness(-5)), ("LED Brightness +", lambda: self.change_led_brightness(5)), ("Zoom −", lambda: self.zoom("ctrl+minus")), ("Zoom +", lambda: self.zoom("ctrl+plus"))],
-                [("Zoom Reset", lambda: self.zoom("ctrl+0")), ("On-screen Keyboard", self.show_keyboard), ("Hide to Launcher", self.hide_app), ("Restart App", self.restart_app)],
-                [("Close Overlay", self.close)],
-            ])
+            groups.append(("BASS", "ALSA SUBWOOFER CONTROL", [
+                ("bass_down", "Bass −", lambda: self.change_bass(-5)),
+                ("bass_up", "Bass +", lambda: self.change_bass(5)),
+            ]))
 
-        rows = []
-        for row_idx, entries in enumerate(specs):
-            row_frame = tk.Frame(self.content, bg=BG_CANVAS)
-            row_frame.pack(fill="both", expand=True)
-            for col_idx, (label, action) in enumerate(entries):
-                row_frame.grid_columnconfigure(col_idx, weight=1, uniform=f"control-{row_idx}")
-                button = self.make_button(row_frame, label, action, row_idx, col_idx)
-                button.grid(row=0, column=col_idx, columnspan=4 if len(entries) == 1 else 1, sticky="nsew", padx=5, pady=5, ipady=6)
-                if col_idx == 0:
-                    rows.append([])
-                rows[-1].append(button)
-        self.set_button_rows(rows)
+        button_rows = [[], [], []]
+        for group_index, (heading, detail, controls) in enumerate(groups):
+            card_row.grid_columnconfigure(group_index, weight=1, uniform="control-card")
+            card = tk.Frame(card_row, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_SUB, padx=16, pady=14)
+            card.grid(row=0, column=group_index, sticky="nsew", padx=7, pady=4)
+            tk.Label(card, text=heading, font=("DejaVu Sans", 12, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
+            tk.Label(card, text=detail, font=("DejaVu Sans", 10), fg=STONE, bg=BG_CARD).pack(anchor="w", pady=(2, 10))
+            control_row = tk.Frame(card, bg=BG_CARD)
+            control_row.pack(fill="both", expand=True)
+            for control_index, (name, label, action) in enumerate(controls):
+                control_row.grid_rowconfigure(control_index, weight=1, uniform=f"card-{group_index}")
+                button = self.make_button(control_row, label, action, control_index, group_index, font_size=15)
+                button.grid(row=control_index, column=0, sticky="nsew", padx=3, pady=4, ipady=7)
+                button_rows[control_index].append(button)
+                self.control_buttons[name] = button
+
+        action_frame = tk.Frame(self.content, bg=BG_CANVAS)
+        action_frame.pack(fill="x")
+        actions = [
+            ("On-screen keyboard", self.show_keyboard),
+            ("Hide to launcher", self.hide_app),
+            ("Restart app", self.restart_app),
+            ("Done", self.close),
+        ]
+        action_row = []
+        for col, (label, action) in enumerate(actions):
+            action_frame.grid_columnconfigure(col, weight=1, uniform="app-actions")
+            button = self.make_button(action_frame, label, action, 3, col, font_size=14)
+            button.grid(row=0, column=col, sticky="nsew", padx=5, pady=4, ipady=5)
+            action_row.append(button)
+        button_rows.append(action_row)
+        self.set_button_rows(button_rows)
         self.refresh_status()
+        self.update_control_labels()
 
     def keyboard_rows(self):
         if self.symbol_mode:
@@ -311,6 +352,8 @@ class ControlOverlay(tk.Tk):
     def show_keyboard(self, reset_layout=True):
         self.resize_panel(720)
         self.keyboard_mode = True
+        self.page_title.configure(text="On-screen keyboard")
+        self.footer.configure(text="GREEN  Close overlay     •     BACK  Return to controls     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Type")
         if reset_layout:
             self.symbol_mode = False
             self.shift_mode = False
@@ -372,7 +415,10 @@ class ControlOverlay(tk.Tk):
     def on_key(self, event):
         key = event.keysym
         if key == "Escape":
-            self.close()
+            if self.keyboard_mode:
+                self.show_controls()
+            else:
+                self.close()
             return "break"
         if key in ("Up", "Down", "Left", "Right"):
             self.move_focus(key)
@@ -475,15 +521,23 @@ class ControlOverlay(tk.Tk):
         self.after(4000, self.poll_status)
 
     def update_control_labels(self):
-        if len(self.button_rows) < 3:
+        if self.keyboard_mode or not hasattr(self, "control_buttons"):
             return
-        try:
-            self.button_rows[0][0].configure(text=f"Volume −  ({self.volume}%)")
-            self.button_rows[0][1].configure(text=f"Volume +  ({self.volume}%)")
-            self.button_rows[1][0].configure(text=f"LED Brightness −  ({self.led_brightness}%)")
-            self.button_rows[1][1].configure(text=f"LED Brightness +  ({self.led_brightness}%)")
-        except (IndexError, tk.TclError):
-            pass
+        labels = {
+            "volume_down": f"−\n{self.volume}%",
+            "volume_up": f"+\n{self.volume}%",
+            "mute": "Unmute" if self.muted else "Mute",
+            "led_down": f"Brightness −\n{self.led_brightness}%",
+            "led_up": f"Brightness +\n{self.led_brightness}%",
+            "led_mode": ("Turn lights on" if self.led_mode == "off" else "Lights off") if self.led_connected else "Unavailable",
+        }
+        for name, label in labels.items():
+            button = self.control_buttons.get(name)
+            if button is not None:
+                try:
+                    button.configure(text=label)
+                except tk.TclError:
+                    pass
 
     def change_volume(self, step):
         new_value = max(0, min(100, self.volume + step))
@@ -494,6 +548,7 @@ class ControlOverlay(tk.Tk):
     def toggle_mute(self):
         command(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
         self.refresh_status()
+        self.update_control_labels()
 
     def change_led_brightness(self, step):
         if not self.led_connected:
@@ -515,6 +570,7 @@ class ControlOverlay(tk.Tk):
         response = nanoleaf_request({"cmd": "update", "patch": {"mode": next_mode}})
         if response.get("ok"):
             self.refresh_status()
+            self.update_control_labels()
         else:
             self.status.configure(text="Could not update LED mode")
 

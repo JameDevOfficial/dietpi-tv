@@ -16,9 +16,11 @@ scripts and configuration files.
   `--diagnose` writes local system information that may be sensitive.
 - Preserve user changes and avoid committing credentials, Wi-Fi passwords,
   diagnostic reports, or machine-specific configuration.
-- Releases are triggered only by pushing a `v...` Git tag after committing the
-  source changes. A suffix such as `-rc1` publishes a GitHub prerelease; device
-  prerelease updates require the explicit `--pre-release` flag.
+- Stable releases are triggered by pushing a `v...` Git tag after committing
+  source changes. A suffix such as `-rc1` publishes a GitHub prerelease. The
+  rolling `nightly` prerelease is updated by `.github/workflows/nightly.yml` on
+  pushes to `master`, daily, and by manual dispatch; device prerelease updates
+  require the explicit `--pre-release` flag.
 - Make focused changes and inspect each heredoc boundary before editing.
   Quoting and delimiter changes affect which interpreter consumes the code.
 - Search for consumers of generated paths before changing a script name or

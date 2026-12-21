@@ -75,7 +75,36 @@ fetch_latest_release() {
         err "Could not query GitHub releases for ${repository}."
         return 1
     fi
-    if ! release_metadata=$(python3 -c 'import json,sys; data=json.load(sys.stdin); releases=data if isinstance(data,list) else [data]; include_prerelease=sys.argv[1]=="true"; r=next((x for x in releases if not x.get("draft") and (not include_prerelease or x.get("prerelease"))),None); assets={x.get("name"):x for x in (r or {}).get("assets",[])}; a=assets.get("install.sh"); c=assets.get("install.sh.sha256"); print((r or {}).get("tag_name", "")); print(a.get("browser_download_url", "") if a else ""); print(c.get("browser_download_url", "") if c else ""); print(str(bool((r or {}).get("prerelease",False))).lower())' "$include_prerelease" <<< "$release_json"); then
+    if ! release_metadata=$(python3 -c '
+import json
+import re
+import sys
+
+releases = json.load(sys.stdin)
+if not isinstance(releases, list):
+    releases = [releases]
+include_prerelease = sys.argv[1] == "true"
+candidates = [
+    release for release in releases
+    if not release.get("draft") and (not include_prerelease or release.get("prerelease"))
+]
+release = next((item for item in candidates if include_prerelease and item.get("tag_name") == "nightly"), None)
+if release is None and candidates:
+    release = candidates[0]
+assets = {asset.get("name"): asset for asset in (release or {}).get("assets", [])}
+installer = assets.get("install.sh")
+checksum = assets.get("install.sh.sha256")
+tag = (release or {}).get("tag_name", "")
+version = tag.removeprefix("v")
+if tag == "nightly":
+    match = re.search(r"(?m)^Installer version: ([0-9A-Za-z.-]+)$", (release or {}).get("body", ""))
+    version = match.group(1) if match else ""
+print(tag)
+print(installer.get("browser_download_url", "") if installer else "")
+print(checksum.get("browser_download_url", "") if checksum else "")
+print(str(bool((release or {}).get("prerelease", False))).lower())
+print(version)
+' "$include_prerelease" <<< "$release_json"); then
         err "GitHub returned invalid release metadata."
         return 1
     fi
@@ -84,9 +113,10 @@ fetch_latest_release() {
     LATEST_INSTALLER_URL="${release_metadata%%$'\n'*}"
     release_metadata="${release_metadata#*$'\n'}"
     LATEST_CHECKSUM_URL="${release_metadata%%$'\n'*}"
-    LATEST_IS_PRERELEASE="${release_metadata#*$'\n'}"
-    LATEST_VERSION="${LATEST_TAG#v}"
-    if [[ -z "$LATEST_VERSION" || "$LATEST_INSTALLER_URL" != https://github.com/*/releases/download/*/install.sh || "$LATEST_CHECKSUM_URL" != https://github.com/*/releases/download/*/install.sh.sha256 ]]; then
+    release_metadata="${release_metadata#*$'\n'}"
+    LATEST_IS_PRERELEASE="${release_metadata%%$'\n'*}"
+    LATEST_VERSION="${release_metadata#*$'\n'}"
+    if [[ ! "$LATEST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ || "$LATEST_INSTALLER_URL" != https://github.com/*/releases/download/*/install.sh || "$LATEST_CHECKSUM_URL" != https://github.com/*/releases/download/*/install.sh.sha256 ]]; then
         err "No matching GitHub release with the expected installer assets was found."
         return 1
     fi

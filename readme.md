@@ -85,22 +85,28 @@ TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh
 bash -n dist/install.sh
 ```
 
-Git tags are the release-version source; there is no separate version file to
-edit or release version to update elsewhere. Commit and push the source changes,
-then tag the commit you want to release. Tagging and pushing is the only release
-trigger:
+Git tags are the stable-release version source; there is no separate stable
+version file. Commit and push the source changes, then tag the commit you want to
+release. Pushing a `v...` tag publishes a stable release (or a prerelease for a
+suffixed tag):
 
 ```sh
 git tag v0.2.0
 git push origin v0.2.0
 ```
 
-Use a suffixed tag such as `v0.2.0-rc1` for a pre-release. The GitHub Actions
-workflow builds the standalone installer with the tag's version and publishes
-it with a SHA-256 checksum. The updater verifies the checksum before running a
-downloaded release. Pre-releases are opt-in with `--pre-release`. The local
-build script uses the nearest Git tag (or `0.0.0-dev` if none exists) and
-inlines the modules in source phase order.
+Use a suffixed tag such as `v0.2.0-rc1` for a tagged prerelease. The GitHub
+Actions workflow builds the standalone installer with the tag's version and
+publishes it with a SHA-256 checksum. The updater verifies the checksum before
+running a downloaded release. Pre-releases are opt-in with `--pre-release`.
+
+The `Update nightly release` workflow runs on every push to `master`, daily, and
+on manual dispatch. It maintains one prerelease at the fixed `nightly` tag,
+retargets it to the latest default-branch commit, and replaces its installer and
+checksum assets and build notes. Nightly versions are unique per workflow run;
+`--pre-release` checks and updates prefer this rolling nightly. The local build
+script uses the nearest Git tag (or `0.0.0-dev` if none exists) and inlines the
+modules in source phase order.
 
 Jellyfin Desktop is installed as the system Flatpak `org.jellyfin.JellyfinDesktop`
 from Flathub (including its ARM64 build) and launched with `--tv --fullscreen`.

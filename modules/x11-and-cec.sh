@@ -66,6 +66,27 @@ def get_active_window_name():
     except Exception:
         return ""
 
+def get_overlay_window():
+    try:
+        windows = subprocess.check_output(
+            ["xdotool", "search", "--onlyvisible", "--name", "^TV Control Overlay$"],
+            stderr=subprocess.DEVNULL, text=True
+        ).splitlines()
+        return windows[-1] if windows else ""
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+def activate_window(window_id):
+    if not window_id:
+        return False
+    try:
+        return subprocess.run(
+            ["xdotool", "windowactivate", "--sync", window_id], check=False,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
 def send_key(code):
     key = KEYMAP.get(code)
     if int(code, 16) & 0xF0 == 0x70:
@@ -91,12 +112,19 @@ def send_key(code):
                     log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} CEC overlay launch failed: {error}\n")
             except OSError:
                 pass
-    elif key == "HOME_MENU":
-        if "flex" not in get_active_window_name():
-            subprocess.run(["xdotool", "key", "Alt+F4"], check=False)
-    elif key == "Escape" and "flex" in get_active_window_name():
-        subprocess.run(["xdotool", "key", "--clearmodifiers", "BackSpace"], check=False)
     else:
+        overlay_window = get_overlay_window()
+        if overlay_window:
+            if not activate_window(overlay_window):
+                return
+            if key == "HOME_MENU":
+                key = "Escape"
+        elif key == "HOME_MENU":
+            if "flex" not in get_active_window_name():
+                subprocess.run(["xdotool", "key", "Alt+F4"], check=False)
+                return
+        elif key == "Escape" and "flex" in get_active_window_name():
+            key = "BackSpace"
         subprocess.run(["xdotool", "key", "--clearmodifiers", key], check=False)
 
 def main():
