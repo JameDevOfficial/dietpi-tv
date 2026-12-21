@@ -18,15 +18,27 @@ information, and optional Nanoleaf ambient lighting.
 - VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
+  Nanoleaf mirror mode can optionally suppress LEDs mapped to persistent black
+  top/bottom letterbox bars; this is disabled by default.
 - A remote-friendly audio mixer for master volume, stereo balance, left/right
   levels, output-device switching, mute, and stereo testing. Bass/low and
   treble/high controls appear when the audio hardware exposes ALSA mixer controls.
 - HDMI-CEC remote mapping with a Green-button in-app overlay for quick volume,
-  Nanoleaf, zoom, a full on-screen keyboard, detailed audio settings, and app controls.
+  Nanoleaf, zoom, a full on-screen keyboard, detailed audio settings, app controls,
+  and read-only CPU/RAM/SoC telemetry.
 
 The overlay works in the X11 session while Fladder or YouTube remains running.
 Use the remote's Green button or Options → Quick Controls to open it; the
 on-screen keyboard types into the text field that was active before opening.
+A separate read-only line shows aggregate CPU usage, RAM used/total, and SoC
+temperature, refreshed every 10 seconds; unavailable readings appear as `N/A`.
+Nanoleaf's optional letterbox detection is in Options → Nanoleaf LEDs → Capture
+& Zones. It suppresses only LEDs mapped to paired near-black top/bottom bands
+after eight stable frames; existing temporal smoothing can make the change fade
+gradually. Very dim scenes may not qualify, and dark UI regions or overlays can
+still cause false positives. The detector is disabled by default and never
+changes the global brightness or USB power limit.
+
 The audio mixer discovers common ALSA `Bass`/`Low` and `Treble`/`High` mixer
 controls; tone adjustment is unavailable when the active hardware does not expose
 those controls. Stereo balance adjusts the left and right output channels together
@@ -96,6 +108,10 @@ bash -n dist/install.sh
 TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh
 bash -n dist/install.sh
 ```
+
+Run `python3 -m unittest discover -s tests -v` for synthetic Nanoleaf and overlay
+telemetry checks (the Nanoleaf tests require NumPy). These tests do not replace
+hardware validation.
 
 Git tags are the stable-release version source; there is no separate stable
 version file. Commit and push the source changes, then tag the commit you want to

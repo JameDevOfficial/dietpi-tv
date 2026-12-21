@@ -70,6 +70,26 @@ The script performs these phases in source order:
 helper, and `RoundedCard`, `PillBadge`, and `RoundedMeter` widgets. The Nanoleaf,
 system information, Wi-Fi, and AV screens import these shared definitions.
 
+### Future UI redesign research
+
+The visual redesign TODO spans the shared Tk screens, Flex menu, and remote
+overlay; it should be treated as a staged design project rather than a single
+style-only edit. TV guidance consistently prioritizes remote-first navigation,
+visible focus, predictable Back behavior, large readable elements, and low
+information density. An “Apple TV-like” direction should borrow those broad
+principles, not copy Apple’s exact interface. For this Raspberry Pi target,
+subtle layered surfaces and restrained gradients can be explored while keeping
+text/focus contrast strong; avoid relying on expensive live blur until verified
+on-device. Prototype the shared theme and overlay first, then check navigation
+and legibility from viewing distance on the target display.
+
+Research references:
+
+- [Apple Human Interface Guidelines: Remotes](https://developer.apple.com/design/human-interface-guidelines/remotes)
+- [Android TV: Navigation on TV](https://developer.android.com/design/ui/tv/guides/foundations/navigation-on-tv)
+- [Android TV: Layouts](https://developer.android.com/design/ui/tv/guides/styles/layouts)
+- [Samsung Smart TV: Design Principles](https://developer.samsung.com/smarttv/design/design-principles.html)
+
 ### Nanoleaf daemon and studio
 
 The daemon loads defaults or `~/.config/nanoleaf/config.json`. In mirror mode,
@@ -86,7 +106,16 @@ LED zones, and capture settings. The daemon writes a temporary preview under
 
 Defaults include mirror mode, 30 FPS, a maximum brightness of 85%, and top,
 right, and left LED ranges. The bottom range is disabled by default. The LED
-count is derived from the largest configured index.
+count is derived from the largest configured index. Optional letterbox detection
+is disabled by default; when enabled it requires eight frames with paired
+near-black top/bottom bands whose measured heights stay close to the first
+candidate, plus visible center content. It suppresses only the LED samples mapped
+to those unused screen regions; the existing color smoothing can make the change
+fade gradually. Detection releases after eight consecutive frames with no
+qualifying candidate and does not modify global brightness or the USB power
+ceiling. It is a local image heuristic, not video-player metadata. Very dim
+content may not qualify, while dark UI regions and overlays can still cause
+false positives.
 
 ### Wi-Fi
 
@@ -128,7 +157,10 @@ arrows/OK and types into the previously active app window. It controls PipeWire
 volume/mute, Nanoleaf brightness and off/mirror mode, browser zoom shortcuts,
 app minimize, clean app restart, and opens the detailed audio mixer. The
 on-screen keyboard is most reliable after focusing a text field and may need to
-be checked per app.
+be checked per app. A separate read-only overlay line reports aggregate CPU
+utilization, RAM used/total, and SoC temperature from procfs/thermal sysfs every
+10 seconds; unavailable readings display as `N/A`. CPU percentage uses the change
+in aggregate `/proc/stat` counters since the previous poll.
 The Flex `[Hotkeys]` Backspace mapping invokes `:back` in submenus; the CEC Back
 key sends Backspace while Flex is active and Escape elsewhere.
 

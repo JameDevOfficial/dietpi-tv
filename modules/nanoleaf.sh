@@ -44,6 +44,7 @@ DEFAULT_CONFIG = {
     "left": [0, 19],
     "max_brightness": 85,
     "adaptive_guard": True,
+    "detect_letterbox": False,
     "saturation_boost": 1.40,
     "gamma_correction": 0.80,
     "min_brightness": 15,
@@ -218,6 +219,8 @@ class X11ScreenSampler:
         self.measured_fps = 0.0
         self._fps_frames = 0
         self._fps_t0 = monotonic()
+        self.letterbox_enabled = False
+        self._reset_letterbox_detection()
         self.apply_config(cfg)
 
     def apply_config(self, cfg):
@@ -235,11 +238,114 @@ class X11ScreenSampler:
         self.color_smoothing = float(cfg["color_smoothing"])
         self.capture_scale = max(1.0, float(cfg["capture_scale"]))
         self.sample_range_scale = max(0.25, float(cfg["sample_range_scale"]))
+        letterbox_enabled = cfg.get("detect_letterbox") is True
+        if letterbox_enabled != self.letterbox_enabled:
+            self.letterbox_enabled = letterbox_enabled
+            self._reset_letterbox_detection()
+
+    def _reset_letterbox_detection(self):
+        self.letterbox_active = None
+        self.letterbox_pending = None
+        self.letterbox_pending_frames = 0
+        self.letterbox_misses = 0
 
     def _ensure_mss(self):
         if self.sct is None:
             os.environ.setdefault("DISPLAY", ":0")
             self.sct = mss.mss()
+
+    def detect_letterbox_bars(self, img):
+        if not self.letterbox_enabled or img is None or img.ndim != 3:
+            return None
+        height, width, channels = img.shape
+        if height < 32 or width < 32 or channels < 3:
+            return None
+
+        rgb = img[:, :, :3].astype(np.float32, copy=False)
+        luma = (
+            rgb[:, :, 0] * 0.2126
+            + rgb[:, :, 1] * 0.7152
+            + rgb[:, :, 2] * 0.0722
+        )
+        row_mean = luma.mean(axis=1)
+        row_std = luma.std(axis=1)
+        near_black_rows = (row_mean <= 12.0) & (row_std <= 15.0)
+        min_bar = max(2, int(height * 0.03))
+        max_bar = int(height * 0.25)
+
+        top = 0
+        while top < max_bar and near_black_rows[top]:
+            top += 1
+        bottom = 0
+        while bottom < max_bar and near_black_rows[height - 1 - bottom]:
+            bottom += 1
+
+        if top < min_bar or bottom < min_bar or abs(top - bottom) > max(2, int(height * 0.02)):
+            return None
+
+        content = luma[top:height - bottom, :]
+        if content.size == 0 or float(content.mean()) < 36.0 or float((content > 24.0).mean()) < 0.20:
+            return None
+        return top, bottom
+
+    def _letterbox_bars_match(self, first, second, height):
+        tolerance = max(2, int(height * 0.01))
+        return abs(first[0] - second[0]) <= tolerance and abs(first[1] - second[1]) <= tolerance
+
+    def update_letterbox_detection(self, img):
+        candidate = self.detect_letterbox_bars(img)
+        if candidate is None:
+            self.letterbox_pending = None
+            self.letterbox_pending_frames = 0
+            if self.letterbox_active is not None:
+                self.letterbox_misses += 1
+                if self.letterbox_misses >= 8:
+                    self.letterbox_active = None
+                    self.letterbox_misses = 0
+            return self.letterbox_active
+
+        self.letterbox_misses = 0
+        height = img.shape[0]
+        if self.letterbox_active is not None and self._letterbox_bars_match(self.letterbox_active, candidate, height):
+            self.letterbox_pending = None
+            self.letterbox_pending_frames = 0
+            return self.letterbox_active
+
+        if self.letterbox_pending is not None and self._letterbox_bars_match(self.letterbox_pending, candidate, height):
+            self.letterbox_pending_frames += 1
+        else:
+            self.letterbox_pending = candidate
+            self.letterbox_pending_frames = 1
+
+        if self.letterbox_pending_frames >= 8:
+            self.letterbox_active = self.letterbox_pending
+            self.letterbox_pending = None
+            self.letterbox_pending_frames = 0
+        return self.letterbox_active
+
+    def filter_letterbox_samples(self, samples, edge_type, bars, image_height):
+        if bars is None:
+            return samples
+        top, bottom = bars
+        if edge_type == "top":
+            return [(0, 0, 0) for _ in samples] if top > 0 else samples
+        if edge_type == "bottom":
+            return [(0, 0, 0) for _ in samples] if bottom > 0 else samples
+        if edge_type not in ("left", "right") or image_height <= 0:
+            return samples
+
+        filtered = []
+        count = len(samples)
+        for index, color in enumerate(samples):
+            position = (index + 0.5) / count
+            if edge_type == "left":
+                position = 1.0 - position
+            y = position * image_height
+            if y < top or y >= image_height - bottom:
+                filtered.append((0, 0, 0))
+            else:
+                filtered.append(color)
+        return filtered
 
     def calculate_sample_radius(self, width, height, edge_type, count):
         if count <= 0:
@@ -333,6 +439,7 @@ class X11ScreenSampler:
             return bytes([0] * (self.led_count * 3))
 
         self.last_preview_img = img_np
+        letterbox_bars = self.update_letterbox_detection(img_np)
         led_buffer = [(0, 0, 0)] * self.led_count
 
         def apply_range(rng, edge_type):
@@ -344,6 +451,7 @@ class X11ScreenSampler:
             samples = self.sample_edge(img_np, edge_type, len(indices))
             if edge_type == "left":
                 samples.reverse()
+            samples = self.filter_letterbox_samples(samples, edge_type, letterbox_bars, img_np.shape[0])
             for idx, color in zip(indices, samples):
                 if 0 <= idx < self.led_count:
                     led_buffer[idx] = color
@@ -811,6 +919,7 @@ class NanoleafStudioApp(tk.Tk):
         else:
             return [
                 {"type": "tab_bar", "label": "Section Tab"},
+                {"type": "toggle", "key": "detect_letterbox", "label": "Suppress LEDs in Detected Letterbox Bars"},
                 {"type": "slider", "key": "capture_scale", "label": "Capture Downscale Divisor", "min": 1.0, "max": 4.0, "step": 0.25, "fmt": "{:.2f}x"},
                 {"type": "slider", "key": "sample_range_scale", "label": "Edge Sample Radius Scale", "min": 0.25, "max": 3.0, "step": 0.25, "fmt": "{:.2f}x"},
                 {"type": "range", "zone": "top", "idx": 0, "label": "Top Zone Start LED (Red)"},
@@ -1123,4 +1232,3 @@ if __name__ == "__main__":
     NanoleafStudioApp().mainloop()
 PYEOF
 chmod +x /usr/local/bin/tv-nanoleaf
-

@@ -37,9 +37,9 @@ scripts and configuration files.
    The builder derives its version from the nearest Git tag; the release
    workflow passes the pushed tag's version explicitly. Run
    `bash -n dist/install.sh` to validate the generated bundle.
-3. Validate embedded Python independently. Extract the exact heredoc payload
-   and run a Python compile check; Bash syntax validation does not validate
-   it.
+3. Run `python3 -m unittest discover -s tests -v` to compile and test the
+   Nanoleaf and overlay telemetry heredocs. Synthetic Nanoleaf frame tests
+   require NumPy; Bash syntax validation alone does not validate embedded Python.
 4. Validate generated systemd, XML, INI, udev, and sudoers data with native
    tools where available. Use `visudo -cf` for sudoers in an isolated test.
 5. Test end-to-end changes only on a disposable, recoverable DietPi/Raspberry

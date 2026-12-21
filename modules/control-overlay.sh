@@ -40,6 +40,91 @@ def command(args, timeout=2):
         return None
 
 
+def parse_cpu_counters(contents):
+    try:
+        fields = contents.splitlines()[0].split()
+        if not fields or fields[0] != "cpu" or len(fields) < 5:
+            return None
+        ticks = [int(value) for value in fields[1:]]
+        total = sum(ticks[:8])
+        idle = ticks[3] + (ticks[4] if len(ticks) > 4 else 0)
+        return (total, idle) if total >= idle else None
+    except (IndexError, ValueError):
+        return None
+
+
+def calculate_cpu_percent(previous, current):
+    if previous is None or current is None:
+        return None
+    total_delta = current[0] - previous[0]
+    idle_delta = current[1] - previous[1]
+    if total_delta <= 0 or idle_delta < 0 or idle_delta > total_delta:
+        return None
+    return 100.0 * (total_delta - idle_delta) / total_delta
+
+
+def parse_memory_usage(contents):
+    info = {}
+    try:
+        for line in contents.splitlines():
+            fields = line.split()
+            if len(fields) >= 2:
+                info[fields[0].rstrip(":")] = int(fields[1])
+        total = info.get("MemTotal", 0)
+        available = info.get(
+            "MemAvailable",
+            info.get("MemFree", 0) + info.get("Buffers", 0) + info.get("Cached", 0),
+        )
+        if total <= 0 or available < 0:
+            return None
+        available = min(total, available)
+        return total - available, total
+    except ValueError:
+        return None
+
+
+def parse_soc_temperature(contents):
+    try:
+        milli_celsius = int(contents.strip())
+    except ValueError:
+        return None
+    if milli_celsius < -20000 or milli_celsius > 150000:
+        return None
+    return milli_celsius / 1000.0
+
+
+def read_cpu_counters(path="/proc/stat"):
+    try:
+        return parse_cpu_counters(Path(path).read_text())
+    except OSError:
+        return None
+
+
+def read_memory_usage(path="/proc/meminfo"):
+    try:
+        return parse_memory_usage(Path(path).read_text())
+    except OSError:
+        return None
+
+
+def read_soc_temperature(path="/sys/class/thermal/thermal_zone0/temp"):
+    try:
+        return parse_soc_temperature(Path(path).read_text())
+    except OSError:
+        return None
+
+
+def format_resource_stats(cpu_percent, memory_usage, temperature):
+    cpu = f"{cpu_percent:.0f}%" if cpu_percent is not None else "N/A"
+    if memory_usage is None:
+        memory = "N/A"
+    else:
+        used_gib, total_gib = (value / (1024 * 1024) for value in memory_usage)
+        memory = f"{used_gib:.1f}/{total_gib:.1f} GiB"
+    temp = f"{temperature:.1f}°C" if temperature is not None else "N/A"
+    return f"CPU {cpu}   •   RAM {memory}   •   SoC {temp}"
+
+
 def read_app_state():
     try:
         kind, pid = APP_STATE_FILE.read_text().strip().split("|", 1)
@@ -138,6 +223,7 @@ class ControlOverlay(tk.Tk):
         self.led_connected = False
         self.bass_available = self.has_bass_control()
         self.closing = False
+        self.cpu_snapshot = read_cpu_counters()
 
         self.screen_width = self.winfo_screenwidth()
         self.screen_height = self.winfo_screenheight()
@@ -155,6 +241,17 @@ class ControlOverlay(tk.Tk):
         self.page_title.pack(anchor="w", pady=(1, 0))
         self.status = tk.Label(self.header, text="", font=("DejaVu Sans", 11), fg=STONE, bg=BG_CANVAS, anchor="e", justify="right")
         self.status.pack(side="right", padx=(18, 0))
+        self.resource_stats = tk.Label(
+            self.panel,
+            text=format_resource_stats(None, None, None),
+            font=("DejaVu Sans", 10),
+            fg=STONE,
+            bg=BG_CARD,
+            anchor="w",
+            padx=12,
+            pady=4,
+        )
+        self.resource_stats.pack(fill="x", pady=(0, 8))
         self.content = tk.Frame(self.panel, bg=BG_CANVAS)
         self.content.pack(fill="both", expand=True)
         self.footer = tk.Label(self.panel, text="GREEN / BACK  Close     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Select", font=("DejaVu Sans", 10, "bold"), fg=STONE, bg=BG_CANVAS, anchor="w")
@@ -164,6 +261,7 @@ class ControlOverlay(tk.Tk):
         self.show_controls()
         self.after(120, self.raise_overlay)
         self.after(4000, self.poll_status)
+        self.after(1000, self.poll_resource_stats)
         try:
             PID_FILE.write_text(str(os.getpid()))
         except OSError:
@@ -533,6 +631,21 @@ class ControlOverlay(tk.Tk):
         if not self.keyboard_mode:
             self.update_control_labels()
         self.after(4000, self.poll_status)
+
+    def poll_resource_stats(self):
+        if self.closing:
+            return
+        current_cpu = read_cpu_counters()
+        cpu_percent = calculate_cpu_percent(self.cpu_snapshot, current_cpu)
+        self.cpu_snapshot = current_cpu
+        self.resource_stats.configure(
+            text=format_resource_stats(
+                cpu_percent,
+                read_memory_usage(),
+                read_soc_temperature(),
+            )
+        )
+        self.after(10000, self.poll_resource_stats)
 
     def update_control_labels(self):
         if self.keyboard_mode or not hasattr(self, "control_buttons"):
