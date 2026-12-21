@@ -34,17 +34,18 @@ The script performs these phases in source order:
    and Chromium packages. Installs Python `mss` if absent; configures groups,
    Nanoleaf udev access, a runtime directory, and Xorg.
 5. **Media applications** — installs Flex Launcher and VacuumTube, then
-   installs the stable Jellyfin Desktop Flatpak from Flathub. The app has an
-   ARM64 build and launches in TV/fullscreen mode.
+   installs the stable Jellyfin Desktop Flatpak from Flathub. Interactive setup
+   can also opt into the unofficial Jellium ARM64 nightly; the installer verifies
+   the GitHub Actions artifact digest and keeps it as a separate client option.
 6. **Shared UI and Nanoleaf** — writes `/usr/local/lib/tv_ui.py`, the common
    Tk widget/theme module, then writes the Nanoleaf daemon and its fullscreen
    control screen.
 7. **Wi-Fi and Options screens** — writes the Wi-Fi helper and systemd
    reconnect service, plus fullscreen screens for system information, Wi-Fi,
    and audio/display controls.
-8. **Launchers and Flex configuration** — writes Jellyfin and YouTube
-   wrappers, the in-app control overlay, icons, the themed launcher menu, and a
-   sudoers allow-list for selected power and network operations.
+8. **Launchers and Flex configuration** — writes media-client wrappers, the
+   in-app control overlay, icons, the themed launcher menu, and a sudoers
+   allow-list for selected power and network operations.
 9. **X11, CEC, and autostart** — configures Openbox and DPI, writes the CEC
    bridge and `.xinitrc`, optionally configures TTY1 autologin, fixes target
    home ownership, and prints restart/reboot guidance.
@@ -105,14 +106,22 @@ Launcher if it exits.
 
 `launch-jellyfin` runs the system Flatpak `org.jellyfin.JellyfinDesktop` with
 `--tv --fullscreen`; connect to the Jellyfin server in the app on first launch.
+The optional Jellium Desktop ARM64 nightly is downloaded only after explicit
+opt-in during interactive setup (or `INSTALL_JELLIUM=true`); its AppImage is
+resolved from the latest successful upstream GitHub Actions run and checked
+against the artifact SHA-256 published by GitHub before installation under
+`/opt/jellium`. It is an unofficial, fast-moving build and requires a large
+initial download. When installed, Flex Launcher shows it as a separate
+experimental client; it uses AppImage extract-and-run to avoid requiring FUSE
+and is forced fullscreen by the X11 window manager.
 The CEC bridge translates remote key codes into X11 key events through
 `xdotool` (directions, select, back, playback, and Tab/Shift+Tab on Blue/Red).
 The Home command sends Alt+F4 to close the active app. Jellyfin Desktop reports
 playback progress to the server while playing, but a sudden power loss can lose
-progress since its last server report. The TV-mode web interface/remote behavior
-is client-version dependent and needs testing on the actual display and remote.
+progress since its last server report. TV-mode remote behavior depends on the
+selected client and needs testing on the actual display and remote.
 `launch-youtube` prefers VacuumTube and falls back to Chromium kiosk mode.
-Both launch wrappers record the running app so the overlay can close and restart
+All media wrappers record the running app so the overlay can close and restart
 only the selected client. The Green CEC key toggles a compact topmost Tk panel;
 it is also available from Options → Quick Controls. Its keyboard navigates by
 arrows/OK and types into the previously active app window. It controls PipeWire

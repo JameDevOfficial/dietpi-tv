@@ -477,7 +477,7 @@ class ControlOverlay(tk.Tk):
 
     def send_key_to_app(self, key):
         if not self.app_kind:
-            self.status.configure(text="Launch Jellyfin or YouTube to use app keyboard/zoom controls")
+            self.status.configure(text="Launch a supported media app to use keyboard/zoom controls")
             return
         if not self.target_window:
             self.status.configure(text="No app window was active when the overlay opened")
@@ -615,8 +615,8 @@ class ControlOverlay(tk.Tk):
 
     def restart_app(self):
         kind, pid = read_app_state()
-        if kind not in ("jellyfin", "youtube") or pid <= 0 or not self.target_window:
-            self.status.configure(text="No tracked Jellyfin or YouTube app to restart")
+        if kind not in ("jellyfin", "jellium", "youtube") or pid <= 0 or not self.target_window:
+            self.status.configure(text="No tracked media app to restart")
             return
         command(["wmctrl", "-ic", str(self.target_window)])
         self.status.configure(text="Closing app cleanly before restart…")
@@ -636,7 +636,12 @@ class ControlOverlay(tk.Tk):
                 return
             self.after(200, lambda: self.wait_for_app_exit(old_kind, old_pid, launch_kind))
             return
-        executable = "/usr/local/bin/launch-jellyfin" if launch_kind == "jellyfin" else "/usr/local/bin/launch-youtube"
+        executables = {
+            "jellyfin": "/usr/local/bin/launch-jellyfin",
+            "jellium": "/usr/local/bin/launch-jellium",
+            "youtube": "/usr/local/bin/launch-youtube",
+        }
+        executable = executables[launch_kind]
         try:
             subprocess.Popen([executable], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as error:

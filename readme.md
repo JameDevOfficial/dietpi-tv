@@ -10,9 +10,12 @@ information, and optional Nanoleaf ambient lighting.
 
 ## Features
 
-- Flex Launcher menu with Jellyfin, YouTube, and an Options submenu.
+- Flex Launcher menu with Jellyfin Desktop, YouTube, and an Options submenu;
+  an optional Jellium entry appears when that client is installed.
 - Jellyfin Desktop, the native Qt/libmpv client, installed from Flathub and
   launched in TV/fullscreen mode.
+- Optional Jellium Desktop ARM64 nightly for remote-navigation testing; it is
+  unofficial and downloaded only when explicitly selected during setup.
 - VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
@@ -22,7 +25,8 @@ information, and optional Nanoleaf ambient lighting.
 - HDMI-CEC remote mapping with a Green-button in-app overlay for quick volume,
   Nanoleaf, zoom, a full on-screen keyboard, detailed audio settings, and app controls.
 
-The overlay works in the X11 session while Jellyfin or YouTube remains running.
+The overlay works in the X11 session while a supported Jellyfin, Jellium, or
+YouTube client remains running.
 Use the remote's Green button or Options → Quick Controls to open it; the
 on-screen keyboard types into the text field that was active before opening.
 The audio mixer discovers common ALSA `Bass`/`Low` and `Treble`/`High` mixer
@@ -57,12 +61,18 @@ sudo bash ./install.sh --update --pre-release
 ```
 
 Installation requires root and modifies the host. Interactive mode asks for a
-TV-session user and whether to enable TTY1 autostart. On first launch, Jellyfin
-Desktop asks you to connect to your server and sign in; use the TV remote for
-navigation, and attach a keyboard for the initial server address if needed. The
-installer does not place credentials or server data in the client profile.
+TV-session user, whether to enable TTY1 autostart, and whether to install the
+optional Jellium Desktop ARM64 nightly. Jellium is fetched from the latest
+successful upstream GitHub Actions build only when requested; its artifact
+SHA-256 is checked before installation. The AppImage download is about 350 MB
+and needs additional temporary disk space. The client is unofficial/nightly.
+On first launch, each client asks you to connect to your Jellyfin server and
+sign in; the installer does not place credentials or server data in either
+client profile.
 `--non-interactive` uses defaults but still performs the full installation; it
-is not a dry run. `--diagnose` collects system details into
+is not a dry run. To opt in to Jellium during a non-interactive source install,
+run `sudo env INSTALL_JELLIUM=true bash ./installer.sh --non-interactive`.
+`--diagnose` collects system details into
 `/tmp/dietpi-tv-diagnostic.txt`. `--version` prints this installer's
 version. `--check-update` checks the latest GitHub release, and `--update`
 downloads and runs its standalone installer (the full provisioning process,
@@ -120,10 +130,14 @@ modules in source phase order.
 
 Jellyfin Desktop is installed as the system Flatpak `org.jellyfin.JellyfinDesktop`
 from Flathub (including its ARM64 build) and launched with `--tv --fullscreen`.
-The CEC bridge maps the TV remote to keyboard input; remote navigation depends on
-the Jellyfin Desktop/Jellyfin Web TV-mode implementation and should be tested
-on the target device. Playback progress is sent to the Jellyfin server while
-watching, so a crash should retain the latest reported position; an abrupt power
+The optional Jellium client is a separate ARM64 AppImage from its upstream
+nightly GitHub Actions artifact; its installer verifies the artifact digest
+published by GitHub before installing it under `/opt/jellium`. Select Jellium
+from Flex Launcher to test it without removing Jellyfin Desktop. The CEC bridge
+maps the TV remote to keyboard input; remote navigation depends on the selected
+client and should be tested on the target device. Playback progress is sent to
+the Jellyfin server while watching, so a crash should retain the latest reported
+position; an abrupt power
 loss can still lose progress since the last server update.
 
 This validates Bash syntax only; it does not execute the script or validate

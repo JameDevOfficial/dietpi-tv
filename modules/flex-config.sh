@@ -66,7 +66,7 @@ def make_tile(path, bg_fill, border_col, accent_col, shape):
     img.save(path, "PNG")
 
 # Keep Jellyfin & YouTube if downloaded cleanly; otherwise synthesize
-for name, col, shp in [("jellyfin.png", (107, 79, 187, 255), "jellyfin"), ("youtube.png", (215, 38, 38, 255), "youtube")]:
+for name, col, shp in [("jellyfin.png", (107, 79, 187, 255), "jellyfin"), ("jellium.png", (40, 117, 140, 255), "jellyfin"), ("youtube.png", (215, 38, 38, 255), "youtube")]:
     p = os.path.join(icon_dir, name)
     valid = False
     if os.path.exists(p) and os.path.getsize(p) > 500:
@@ -98,6 +98,14 @@ PYEOF
 
 FONT_PATH="$FLEX_CFG_DIR/assets/fonts/OpenSans-Regular.ttf"
 [[ -f "$FONT_PATH" ]] || FONT_PATH="/usr/share/flex-launcher/assets/fonts/OpenSans-Regular.ttf"
+JELLIUM_ENTRY=""
+YOUTUBE_ENTRY="Entry2"
+OPTIONS_ENTRY="Entry3"
+if [[ -x /opt/jellium/JelliumDesktop.AppImage ]]; then
+    JELLIUM_ENTRY="Entry2=Jellium (experimental);${ICON_DIR}/jellium.png;/usr/local/bin/launch-jellium"
+    YOUTUBE_ENTRY="Entry3"
+    OPTIONS_ENTRY="Entry4"
+fi
 
 cat > "$FLEX_CFG_DIR/config.ini" << EOF
 [General]
@@ -156,9 +164,10 @@ Enabled=false
 Hotkey1=#08;:back
 
 [Main]
-Entry1=Jellyfin;${ICON_DIR}/jellyfin.png;/usr/local/bin/launch-jellyfin
-Entry2=YouTube;${ICON_DIR}/youtube.png;/usr/local/bin/launch-youtube
-Entry3=Options;${ICON_DIR}/options.png;:submenu Options
+Entry1=Jellyfin Desktop;${ICON_DIR}/jellyfin.png;/usr/local/bin/launch-jellyfin
+${JELLIUM_ENTRY}
+${YOUTUBE_ENTRY}=YouTube;${ICON_DIR}/youtube.png;/usr/local/bin/launch-youtube
+${OPTIONS_ENTRY}=Options;${ICON_DIR}/options.png;:submenu Options
 
 [Options]
 Entry1=Nanoleaf LEDs;${ICON_DIR}/nanoleaf.png;/usr/local/bin/tv-nanoleaf
