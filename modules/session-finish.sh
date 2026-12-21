@@ -63,9 +63,7 @@ fi
 if [[ -d "$MODULE_DIR" ]]; then
     cp -a "$MODULE_DIR" "$INSTALLER_HOME/"
 fi
-if [[ -f "$PROJECT_DIR/VERSION" ]]; then
-    install -m 644 "$PROJECT_DIR/VERSION" "$INSTALLER_HOME/VERSION"
-fi
+
 printf '%s\n' "$INSTALLER_VERSION" > "$VERSION_DIR/VERSION"
 release_repository="${GITHUB_REPOSITORY:-${TV_SETUP_GITHUB_REPOSITORY:-}}"
 if [[ -z "$release_repository" ]]; then

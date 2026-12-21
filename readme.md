@@ -63,21 +63,24 @@ Run the syntax-only checks before making changes:
 ```sh
 bash -n installer.sh
 bash -n build-installer.sh
-TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh install.sh
+./build-installer.sh install.sh
 bash -n install.sh
-TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh
-bash -n dist/install.sh
 ```
 
-Release versions live in [`VERSION`](VERSION). Bump it before release, then
-push a matching `v<VERSION>` tag (for example, `v0.1.0` or
-`v0.1.0-rc1`). Tags with a prerelease suffix are published as GitHub
-pre-releases. The GitHub Actions
-workflow builds and publishes the self-contained `install.sh` and its SHA-256
-checksum; the updater verifies the checksum before running a downloaded release.
-The build script inlines the modules in the same phase order used by the
-source entry point. The root bundle embeds the configured repository when one is available; pass
-`TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO` explicitly for reproducible builds.
+Git tags are the release-version source; there is no separate version file to
+edit. Tagging and pushing is the only release trigger:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Use a suffixed tag such as `v0.2.0-rc1` for a pre-release. The GitHub Actions
+workflow builds the standalone installer with the tag's version and publishes
+it with a SHA-256 checksum. The updater verifies the checksum before running a
+downloaded release. Pre-releases are opt-in with `--pre-release`. The local
+build script uses the nearest Git tag (or `0.0.0-dev` if none exists) and
+inlines the modules in source phase order.
 
 This validates Bash syntax only; it does not execute the script or validate
 embedded Python and generated configuration. The installer modifies boot,

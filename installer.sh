@@ -4,10 +4,22 @@ set -Eeuo pipefail
 SCRIPT_PATH="$(realpath "$0")"
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$PROJECT_DIR/modules"
-INSTALLER_VERSION="$(cat "$PROJECT_DIR/VERSION")"
 GITHUB_REPOSITORY="${TV_SETUP_GITHUB_REPOSITORY:-}"
 INSTALLER_HOME="/usr/local/lib/dietpi-tv-setup"
 VERSION_DIR="/usr/local/share/dietpi-tv-setup"
+# BEGIN BUILT VERSION
+INSTALLER_VERSION="${TV_SETUP_VERSION:-}"
+if [[ -z "$INSTALLER_VERSION" ]]; then
+    if command -v git >/dev/null 2>&1 && git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        INSTALLER_TAG=$(git -C "$PROJECT_DIR" describe --tags --abbrev=0 2>/dev/null || true)
+        INSTALLER_VERSION="${INSTALLER_TAG#v}"
+    fi
+    if [[ -z "$INSTALLER_VERSION" && -r "$VERSION_DIR/VERSION" ]]; then
+        INSTALLER_VERSION=$(<"$VERSION_DIR/VERSION")
+    fi
+fi
+INSTALLER_VERSION="${INSTALLER_VERSION:-0.0.0-dev}"
+# END BUILT VERSION
 LOG_FILE="/var/log/dietpi-tv-setup.log"
 DIAG_FILE="/tmp/dietpi-tv-diagnostic.txt"
 NON_INTERACTIVE=false

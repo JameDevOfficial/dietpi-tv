@@ -4,10 +4,10 @@ set -Eeuo pipefail
 SCRIPT_PATH="$(realpath "$0")"
 PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$PROJECT_DIR/modules"
-INSTALLER_VERSION="0.1.0-rc1"
 GITHUB_REPOSITORY="${TV_SETUP_GITHUB_REPOSITORY:-JameDevOfficial/dietpi-tv}"
 INSTALLER_HOME="/usr/local/lib/dietpi-tv-setup"
 VERSION_DIR="/usr/local/share/dietpi-tv-setup"
+INSTALLER_VERSION="0.1.0-rc2"
 LOG_FILE="/var/log/dietpi-tv-setup.log"
 DIAG_FILE="/tmp/dietpi-tv-diagnostic.txt"
 NON_INTERACTIVE=false
@@ -3053,9 +3053,7 @@ fi
 if [[ -d "$MODULE_DIR" ]]; then
     cp -a "$MODULE_DIR" "$INSTALLER_HOME/"
 fi
-if [[ -f "$PROJECT_DIR/VERSION" ]]; then
-    install -m 644 "$PROJECT_DIR/VERSION" "$INSTALLER_HOME/VERSION"
-fi
+
 printf '%s\n' "$INSTALLER_VERSION" > "$VERSION_DIR/VERSION"
 release_repository="${GITHUB_REPOSITORY:-${TV_SETUP_GITHUB_REPOSITORY:-}}"
 if [[ -z "$release_repository" ]]; then

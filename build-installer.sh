@@ -3,7 +3,12 @@ set -Eeuo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 OUTPUT_PATH="${1:-$ROOT_DIR/install.sh}"
-VERSION="$(<"$ROOT_DIR/VERSION")"
+VERSION="${TV_SETUP_VERSION:-}"
+if [[ -z "$VERSION" ]]; then
+    VERSION_TAG="$(git -C "$ROOT_DIR" describe --tags --abbrev=0 2>/dev/null || true)"
+    VERSION="${VERSION_TAG#v}"
+fi
+VERSION="${VERSION:-0.0.0-dev}"
 REPOSITORY="${TV_SETUP_GITHUB_REPOSITORY:-}"
 
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
@@ -46,7 +51,14 @@ if count == 0:
     raise SystemExit("No module include statements found in installer.sh")
 if re.search(r'^source "\$MODULE_DIR/', bundled, re.MULTILINE):
     raise SystemExit("Not all installer modules were bundled")
-bundled = bundled.replace(f'INSTALLER_VERSION="$(cat "$PROJECT_DIR/VERSION")"', f'INSTALLER_VERSION="{version}"')
+newline = chr(10)
+version_start_marker = "# BEGIN BUILT VERSION" + newline
+version_end_marker = "# END BUILT VERSION" + newline
+if bundled.count(version_start_marker) != 1 or bundled.count(version_end_marker) != 1:
+    raise SystemExit("Expected exactly one built-version block in installer.sh")
+version_start = bundled.index(version_start_marker)
+version_end = bundled.index(version_end_marker, version_start) + len(version_end_marker)
+bundled = bundled[:version_start] + f'INSTALLER_VERSION="{version}"{newline}' + bundled[version_end:]
 bundled = bundled.replace('GITHUB_REPOSITORY="${TV_SETUP_GITHUB_REPOSITORY:-}"', f'GITHUB_REPOSITORY="${{TV_SETUP_GITHUB_REPOSITORY:-{repository}}}"')
 output.parent.mkdir(parents=True, exist_ok=True)
 output.write_text(bundled)

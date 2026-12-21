@@ -20,13 +20,14 @@ jobs:
                   TV_SETUP_GITHUB_REPOSITORY: ${{ github.repository }}
                   RELEASE_TAG: ${{ github.ref_name }}
               run: |
-                  test "$RELEASE_TAG" = "v$(cat VERSION)"
+                  RELEASE_VERSION="${RELEASE_TAG#v}"
+                  if [[ "$RELEASE_TAG" != v* || ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+                    echo "Invalid release tag: $RELEASE_TAG" >&2
+                    exit 1
+                  fi
                   bash -n installer.sh
                   bash -n build-installer.sh
-                  ./build-installer.sh install.sh
-                  git --no-pager diff --exit-code -- install.sh
-                  ./build-installer.sh dist/install.sh
-                  bash -n install.sh
+                  TV_SETUP_VERSION="$RELEASE_VERSION" ./build-installer.sh dist/install.sh
                   bash -n dist/install.sh
                   sha256sum dist/install.sh > dist/install.sh.sha256
 

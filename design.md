@@ -129,11 +129,12 @@ the implementation.
 
 ## Versioning and updates
 
-`VERSION` is the installer release version. GitHub releases use matching
-`v<VERSION>` tags and attach a bundled `install.sh` asset. The release workflow
-validates the tag, runs Bash syntax checks, builds the standalone asset and
-SHA-256 checksum, and publishes generated release notes. Version tags with a
-prerelease suffix are published as GitHub prereleases. The updater verifies the
+Git tags are the release-version source; there is no separate version file to
+edit. The release workflow extracts the version from the pushed `v...` tag,
+validates its format, builds the standalone `install.sh` asset and SHA-256
+checksum, and publishes generated release notes. Tags with a prerelease suffix
+are published as GitHub prereleases. The local build script uses the nearest
+tag or `0.0.0-dev` when no tag is available. The updater verifies the
 checksum before executing a downloaded asset. `--version` prints the current
 installer version; `--check-update` queries the latest stable GitHub release;
 and `--update` downloads that asset and runs the full provisioning process.
