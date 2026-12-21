@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SCRIPT_PATH="$(realpath "$0")"
+PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+MODULE_DIR="$PROJECT_DIR/modules"
+INSTALLER_VERSION="$(cat "$PROJECT_DIR/VERSION")"
+GITHUB_REPOSITORY="${TV_SETUP_GITHUB_REPOSITORY:-}"
+INSTALLER_HOME="/usr/local/lib/dietpi-tv-setup"
+VERSION_DIR="/usr/local/share/dietpi-tv-setup"
+LOG_FILE="/var/log/dietpi-tv-setup.log"
+DIAG_FILE="/tmp/dietpi-tv-diagnostic.txt"
+NON_INTERACTIVE=false
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+log()  { echo -e "${BLUE}[INFO]${NC} $*" | tee -a "$LOG_FILE"; }
+ok()   { echo -e "${GREEN}[OK]${NC}   $*" | tee -a "$LOG_FILE"; }
+skip() { echo -e "${CYAN}[SKIP]${NC} $*" | tee -a "$LOG_FILE"; }
+warn() { echo -e "${YELLOW}[WARN]${NC} $*" | tee -a "$LOG_FILE"; }
+err()  { echo -e "${RED}[ERR]${NC}  $*" | tee -a "$LOG_FILE" >&2; }
+
+resolve_github_repository() {
+    local repository="${GITHUB_REPOSITORY:-}"
+    if [[ -z "$repository" && -r "$VERSION_DIR/repository" ]]; then
+        repository=$(<"$VERSION_DIR/repository")
+    fi
+    if [[ -z "$repository" && -d "$PROJECT_DIR/.git" ]] && command -v git >/dev/null 2>&1; then
+        local remote
+        remote=$(git -C "$PROJECT_DIR" remote get-url origin 2>/dev/null || true)
+        remote="${remote%.git}"
+        if [[ "$remote" =~ github\.com[:/]([^/]+/[^/]+)$ ]]; then
+            repository="${BASH_REMATCH[1]}"
+        fi
+    fi
+    repository="${repository%.git}"
+    if [[ ! "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+        err "GitHub repository is not configured. Set TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO."
+        return 1
+    fi
+    printf '%s\n' "$repository"
+}
+
+fetch_latest_release() {
+    local repository="$1"
+    local release_json release_metadata
+    if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+        err "Update checks require curl and python3."
+        return 1
+    fi
+    if ! release_json=$(curl -fsSL "https://api.github.com/repos/${repository}/releases/latest"); then
+        err "Could not query the latest GitHub release for ${repository}."
+        return 1
+    fi
+    if ! release_metadata=$(python3 -c 'import json,sys; r=json.load(sys.stdin); assets={x.get("name"):x for x in r.get("assets",[])}; a=assets.get("install.sh"); c=assets.get("install.sh.sha256"); print(r.get("tag_name", "")); print(a.get("browser_download_url", "") if a else ""); print(c.get("browser_download_url", "") if c else "")' <<< "$release_json"); then
+        err "GitHub returned invalid release metadata."
+        return 1
+    fi
+    LATEST_TAG="${release_metadata%%$'\n'*}"
+    release_metadata="${release_metadata#*$'\n'}"
+    LATEST_INSTALLER_URL="${release_metadata%%$'\n'*}"
+    LATEST_CHECKSUM_URL="${release_metadata#*$'\n'}"
+    LATEST_VERSION="${LATEST_TAG#v}"
+    if [[ -z "$LATEST_VERSION" || "$LATEST_INSTALLER_URL" != https://github.com/*/releases/download/*/install.sh || "$LATEST_CHECKSUM_URL" != https://github.com/*/releases/download/*/install.sh.sha256 ]]; then
+        err "The latest release does not contain the expected install.sh asset."
+        return 1
+    fi
+}
+
+check_for_update() {
+    local repository="$1"
+    fetch_latest_release "$repository" || return 1
+    local installed_version="unknown"
+    if [[ -r "$VERSION_DIR/VERSION" ]]; then
+        installed_version=$(<"$VERSION_DIR/VERSION")
+    fi
+    if [[ "$installed_version" == "$LATEST_VERSION" ]]; then
+        printf 'DietPi TV setup is up to date (%s).\n' "$installed_version"
+    elif [[ "$installed_version" == "unknown" ]]; then
+        printf 'Latest release: %s (this installation has no recorded version; run --update to upgrade it).\n' "$LATEST_VERSION"
+    else
+        printf 'Update available: %s (installed: %s).\n' "$LATEST_VERSION" "$installed_version"
+    fi
+}
+
+update_installer() {
+    local repository="$1"
+    shift
+    local temporary_directory temporary_installer checksum_file expected_checksum actual_checksum installed_version="unknown"
+    fetch_latest_release "$repository" || return 1
+    if [[ -r "$VERSION_DIR/VERSION" ]]; then
+        installed_version=$(<"$VERSION_DIR/VERSION")
+    fi
+    if [[ "$installed_version" == "$LATEST_VERSION" ]]; then
+        printf 'DietPi TV setup is already at the latest release (%s).\n' "$installed_version"
+        return 0
+    fi
+    if [[ $EUID -ne 0 ]]; then
+        err "Please run updates as root: sudo $0 --update"
+        return 1
+    fi
+    mkdir -p "$INSTALLER_HOME"
+    temporary_directory=$(mktemp -d "$INSTALLER_HOME/.update.XXXXXX")
+    temporary_installer="$temporary_directory/install.sh"
+    checksum_file="$temporary_directory/install.sh.sha256"
+    if ! curl -fL --retry 3 "$LATEST_INSTALLER_URL" -o "$temporary_installer" \
+       || ! curl -fL --retry 3 "$LATEST_CHECKSUM_URL" -o "$checksum_file"; then
+        rm -rf "$temporary_directory"
+        err "Could not download release ${LATEST_TAG}."
+        return 1
+    fi
+    expected_checksum=$(awk 'NR == 1 { print $1 }' "$checksum_file")
+    actual_checksum=$(sha256sum "$temporary_installer" | awk '{ print $1 }')
+    if [[ ! "$expected_checksum" =~ ^[[:xdigit:]]{64}$ || "$expected_checksum" != "$actual_checksum" ]]; then
+        rm -rf "$temporary_directory"
+        err "Checksum verification failed for release ${LATEST_TAG}."
+        return 1
+    fi
+    chmod 755 "$temporary_installer"
+    local forwarded_args=() arg status
+    for arg in "$@"; do
+        [[ "$arg" == "--update" ]] || forwarded_args+=("$arg")
+    done
+    printf 'Starting DietPi TV setup %s...\n' "$LATEST_VERSION"
+    if bash "$temporary_installer" "${forwarded_args[@]}"; then
+        status=0
+    else
+        status=$?
+    fi
+    rm -rf "$temporary_directory"
+    return "$status"
+}
+
+generate_diagnostic_report() {
+    local target_user="${TARGET_USER:-dietpi}"
+    local target_home
+    local target_uid
+    target_home=$(getent passwd "$target_user" | cut -d: -f6)
+    [[ -n "$target_home" ]] || target_home="/home/$target_user"
+    target_uid=$(id -u "$target_user" 2>/dev/null || echo "1000")
+
+    {
+        echo "==================== DIETPI TV DIAGNOSTIC REPORT ===================="
+        echo "Timestamp: $(date -Iseconds)"
+        echo "--- SYSTEM & AUDIO ---"
+        uname -a || true
+        cat /boot/dietpi/.version 2>/dev/null || cat /etc/os-release || true
+        ls -la /dev/dri /dev/snd /dev/hidraw* "/run/user/${target_uid}" 2>&1 || true
+        aplay -l 2>&1 || true
+        sudo -u "$target_user" XDG_RUNTIME_DIR="/run/user/${target_uid}" pactl info 2>&1 | grep -E 'Server Name|Default Sink' || true
+        grep -E 'vc4|kms|audio|wifi' /boot/firmware/config.txt /boot/config.txt 2>/dev/null || true
+
+        echo -e "\n--- NANOLEAF USB & DAEMON ---"
+        lsusb | grep -i 37fa || true
+        cat "$target_home/.config/nanoleaf/config.json" 2>/dev/null || true
+
+        echo -e "\n--- NETWORK & WIFI ---"
+        ip -br addr 2>&1 || true
+        /usr/sbin/iw dev 2>&1 || true
+        /usr/sbin/rfkill list 2>&1 || true
+
+        echo -e "\n--- DISPLAY & X11 ---"
+        XAUTHORITY="$target_home/.Xauthority" DISPLAY=:0 xrandr 2>&1 || true
+        cat /etc/X11/Xwrapper.config /etc/X11/xorg.conf.d/99-vc4.conf 2>&1 || true
+        cat "$target_home/.Xresources" "$target_home/.xinitrc" 2>&1 || true
+        grep -E '\(EE\)|\(WW\)|modeset|vc4' /var/log/Xorg.0.log "$target_home/.local/share/xorg/Xorg.0.log" 2>/dev/null | tail -n 30 || true
+
+        echo -e "\n--- FLEX LAUNCHER ---"
+        which flex-launcher 2>&1 || true
+        cat "$target_home/.config/flex-launcher/config.ini" 2>&1 || true
+        tail -n 30 "$target_home/.local/share/flex-launcher/flex-launcher.log" 2>/dev/null || true
+
+        echo -e "\n--- APPS & CEC ---"
+        dpkg -l | grep -E 'flex-launcher|vacuumtube|chromium|flatpak|openbox|picom|wmctrl|pipewire|libpam-systemd|cec-utils|xdotool|python3-tk|python3-hid|python3-pip|wpasupplicant|dhcpcd' || true
+        flatpak list 2>&1 || true
+        flatpak override --system --show nl.jknaapen.fladder 2>&1 || true
+        cat "$target_home/.var/app/nl.jknaapen.fladder/config/mpv/mpv.conf" 2>/dev/null || true
+        pgrep -af 'Xorg|openbox|picom|pipewire|wireplumber|flex-launcher|cec-x11-bridge|nanoleaf-daemon|VacuumTube|fladder|chromium' || true
+
+        echo -e "\n--- RECENT SETUP LOG ---"
+        tail -n 30 "$LOG_FILE" 2>/dev/null || true
+        echo "====================================================================="
+    } > "$DIAG_FILE"
+
+    warn "Diagnostic report saved to: $DIAG_FILE"
+    cat "$DIAG_FILE"
+}
+
+on_error() {
+    local line="$1"
+    local cmd="$2"
+    local code="$3"
+    err "Setup failed at line $line (exit code $code): $cmd"
+    generate_diagnostic_report
+    exit "$code"
+}
+
+trap 'on_error $LINENO "$BASH_COMMAND" $?' ERR
+
+UPDATE_REQUESTED=false
+CHECK_UPDATE=false
+for arg in "$@"; do
+    case "$arg" in
+        --diagnose)
+            generate_diagnostic_report
+            exit 0
+            ;;
+        --non-interactive)
+            NON_INTERACTIVE=true
+            ;;
+        --version)
+            printf '%s\n' "$INSTALLER_VERSION"
+            exit 0
+            ;;
+        --check-update)
+            CHECK_UPDATE=true
+            ;;
+        --update)
+            UPDATE_REQUESTED=true
+            ;;
+    esac
+done
+
+if [[ "$CHECK_UPDATE" == "true" || "$UPDATE_REQUESTED" == "true" ]]; then
+    if ! REPOSITORY=$(resolve_github_repository); then
+        exit 1
+    fi
+    if [[ "$CHECK_UPDATE" == "true" ]]; then
+        check_for_update "$REPOSITORY"
+        exit $?
+    fi
+    update_installer "$REPOSITORY" "$@"
+    exit $?
+fi
+
+if [[ $EUID -ne 0 ]]; then
+    err "Please run this script as root: sudo $0"
+    exit 1
+fi
+
+mkdir -p "$(dirname "$LOG_FILE")"
+: > "$LOG_FILE"
+
+source "$MODULE_DIR/legacy-user.sh"
+source "$MODULE_DIR/platform.sh"
+source "$MODULE_DIR/base-packages.sh"
+source "$MODULE_DIR/media-apps.sh"
+source "$MODULE_DIR/shared-ui.sh"
+source "$MODULE_DIR/nanoleaf.sh"
+source "$MODULE_DIR/wifi-and-screens.sh"
+source "$MODULE_DIR/launchers.sh"
+source "$MODULE_DIR/flex-config.sh"
+source "$MODULE_DIR/x11-and-cec.sh"
+source "$MODULE_DIR/session-finish.sh"

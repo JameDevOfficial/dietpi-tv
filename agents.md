@@ -1,8 +1,10 @@
 # Agent and contributor guidance
 
 Read [`readme.md`](readme.md) and [`design.md`](design.md) before changing or
-running the installer. This project provisions a full TV session through one
-Bash script with embedded generated scripts and configuration files.
+running the installer. Provisioning phases live in `modules/`; `installer.sh`
+sources them, and `build-installer.sh` generates the standalone root and
+release installers. Many modules still contain embedded generated scripts and
+configuration files.
 
 ## Safe workflow
 
@@ -21,18 +23,23 @@ Bash script with embedded generated scripts and configuration files.
 
 ## Validation
 
-1. Run `bash -n install.sh` after Bash changes. This is syntax-only and does
-   not run the installer.
-2. Validate embedded Python independently. Extract the exact heredoc payload
+1. Run `bash -n installer.sh`, `bash -n install.sh`, and `bash -n build-installer.sh` after Bash
+   changes. These are syntax-only and do not run the installer.
+2. Build the standalone root artifact with
+   `env -u TV_SETUP_GITHUB_REPOSITORY ./build-installer.sh install.sh`, then
+   build the release bundle with
+   `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh`.
+   Run `bash -n install.sh` and `bash -n dist/install.sh` to validate the bundles.
+3. Validate embedded Python independently. Extract the exact heredoc payload
    and run a Python compile check; Bash syntax validation does not validate
    it.
-3. Validate generated systemd, XML, INI, udev, and sudoers data with native
+4. Validate generated systemd, XML, INI, udev, and sudoers data with native
    tools where available. Use `visudo -cf` for sudoers in an isolated test.
-4. Test end-to-end changes only on a disposable, recoverable DietPi/Raspberry
+5. Test end-to-end changes only on a disposable, recoverable DietPi/Raspberry
    Pi device. Record system changes and recovery steps.
-5. Update the README and design document when requirements, defaults,
+6. Update the README and design document when requirements, defaults,
    generated outputs, behavior, or system effects change.
-6. Report which checks were run and their results. Do not infer runtime
+7. Report which checks were run and their results. Do not infer runtime
    success from a syntax check.
 
 ## Implementation notes

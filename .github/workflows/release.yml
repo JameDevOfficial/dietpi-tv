@@ -1,0 +1,40 @@
+name: Publish release
+
+on:
+    push:
+        tags:
+            - "v*"
+
+permissions:
+    contents: write
+
+jobs:
+    release:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Check out source
+              uses: actions/checkout@v4
+
+            - name: Validate release version and build installer
+              env:
+                  TV_SETUP_GITHUB_REPOSITORY: ${{ github.repository }}
+                  RELEASE_TAG: ${{ github.ref_name }}
+              run: |
+                  test "$RELEASE_TAG" = "v$(cat VERSION)"
+                  bash -n installer.sh
+                  bash -n build-installer.sh
+                  env -u TV_SETUP_GITHUB_REPOSITORY ./build-installer.sh install.sh
+                  git --no-pager diff --exit-code -- install.sh
+                  ./build-installer.sh dist/install.sh
+                  bash -n install.sh
+                  bash -n dist/install.sh
+                  sha256sum dist/install.sh > dist/install.sh.sha256
+
+            - name: Publish GitHub release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RELEASE_TAG: ${{ github.ref_name }}
+              run: |
+                  gh release create "$RELEASE_TAG" dist/install.sh dist/install.sh.sha256 \
+                    --title "$RELEASE_TAG" \
+                    --generate-notes

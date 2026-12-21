@@ -1,9 +1,12 @@
 # Raspberry Pi / DietPi TV setup
 
-This repository contains `install.sh`, a provisioning script for a fullscreen
-TV client built around Flex Launcher. It configures Jellyfin and YouTube
-launchers, X11, Wi-Fi and audio controls, HDMI-CEC remote input, system
-information, and optional Nanoleaf ambient lighting.
+This repository contains a modular provisioning project for a fullscreen TV
+client built around Flex Launcher. The source entry point `installer.sh` loads
+the ordered phase scripts in `modules/`; the generated root `install.sh` and
+GitHub release asset are standalone bundles, preserving the original one-file
+invocation. The setup configures Jellyfin and YouTube launchers, X11, Wi-Fi and
+audio controls, HDMI-CEC remote input, system information, and optional
+Nanoleaf ambient lighting.
 
 ## Features
 
@@ -25,13 +28,21 @@ The intended commands are:
 sudo bash ./install.sh
 sudo bash ./install.sh --non-interactive
 sudo bash ./install.sh --diagnose
+sudo bash ./install.sh --version
+sudo bash ./install.sh --check-update
+sudo bash ./install.sh --update
 ```
 
 Installation requires root and modifies the host. Interactive mode asks for a
 TV-session user, Jellyfin URL, and whether to enable TTY1 autostart.
 `--non-interactive` uses defaults but still performs the full installation; it
 is not a dry run. `--diagnose` collects system details into
-`/tmp/dietpi-tv-diagnostic.txt`.
+`/tmp/dietpi-tv-diagnostic.txt`. `--version` prints this installer's
+version. `--check-update` checks the latest GitHub release, and `--update`
+downloads and runs its standalone installer (the full provisioning process,
+not a package-only update). Add `--non-interactive` to `--update` to skip
+prompts. Source checkouts need `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO` for the
+update commands unless an `origin` remote can be detected.
 
 ## Platform assumptions
 
@@ -43,11 +54,24 @@ location before installation.
 
 ## Validation and safety
 
-Run the syntax-only check before making changes:
+Run the syntax-only checks before making changes:
 
 ```sh
+bash -n installer.sh
+bash -n build-installer.sh
+env -u TV_SETUP_GITHUB_REPOSITORY ./build-installer.sh install.sh
 bash -n install.sh
+TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh
+bash -n dist/install.sh
 ```
+
+Release versions live in [`VERSION`](VERSION). Bump it before release, then
+push a matching `v<VERSION>` tag (for example, `v0.1.0`). The GitHub Actions
+workflow builds and publishes the self-contained `install.sh` and its SHA-256
+checksum; the updater verifies the checksum before running a downloaded release.
+The build script inlines the modules in the same phase order used by the
+source entry point. Run it without a repository setting to regenerate the
+standalone root `install.sh`; set the repository when building a release asset.
 
 This validates Bash syntax only; it does not execute the script or validate
 embedded Python and generated configuration. The installer modifies boot,

@@ -7,9 +7,13 @@ TV appliance. It configures a fullscreen X11 environment, installs Flex
 Launcher and media clients, and provides Wi-Fi, audio, system information,
 HDMI-CEC, and Nanoleaf controls.
 
-The installer is intentionally monolithic: Bash orchestration writes Python,
-shell, systemd, X11, Openbox, sudoers, and launcher configuration files using
-heredocs. Keep the source and generated components in sync when making changes.
+Installer phases are maintained as ordered Bash modules under `modules/`;
+`installer.sh` sources them while preserving shared shell state. The generated
+root `install.sh` and release asset are standalone bundles, preserving the
+original single-file invocation without requiring sibling files.
+`build-installer.sh` inlines the modules in phase order. Heredocs still
+generate Python, shell, systemd, X11, Openbox, sudoers, and launcher
+configuration files; preserve their quoting and phase ordering when editing.
 
 ## Installation flow
 
@@ -123,6 +127,21 @@ The script does not fully preflight OS, architecture, display mode, or
 hardware compatibility. Wi-Fi country `AT` and interface names are fixed in
 the implementation.
 
+## Versioning and updates
+
+`VERSION` is the installer release version. GitHub releases use matching
+`v<VERSION>` tags and attach a bundled `install.sh` asset. The release workflow
+validates the tag, runs Bash syntax checks, builds the standalone asset and
+SHA-256 checksum, and publishes generated release notes. The updater verifies
+the checksum before executing a downloaded asset. `--version` prints the current installer
+version; `--check-update` queries the latest GitHub release; and `--update`
+downloads that asset and runs the full provisioning process. Installed
+version/repository metadata is stored under `/usr/local/share/dietpi-tv-setup`
+and the canonical installer (plus source modules for checkout installs) under
+`/usr/local/lib/dietpi-tv-setup`. The update command therefore retains the
+existing installer's upgrade path for already-configured systems rather than
+removing existing setup features.
+
 ## System changes and operational considerations
 
 The script installs system packages, downloads applications, may install
@@ -142,7 +161,10 @@ pinned by a checksum in this script.
 
 ## Validation
 
-`bash -n install.sh` checks Bash syntax without executing the installer. It
-does not validate embedded Python, generated configuration, package
-availability, or runtime behavior. Validate generated payloads separately and
-use a disposable DietPi/Raspberry Pi installation for integration tests.
+`bash -n install.sh` and `bash -n build-installer.sh` check Bash syntax
+without executing the installer. Build and check `dist/install.sh` with
+`TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh`; this also verifies
+that all module includes were bundled. These checks do not validate embedded
+Python, generated configuration, package availability, or runtime behavior.
+Validate generated payloads separately and use a disposable DietPi/Raspberry
+Pi installation for integration tests.

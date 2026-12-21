@@ -2,6 +2,12 @@
 set -Eeuo pipefail
 
 SCRIPT_PATH="$(realpath "$0")"
+PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+MODULE_DIR="$PROJECT_DIR/modules"
+INSTALLER_VERSION="0.1.0"
+GITHUB_REPOSITORY="${TV_SETUP_GITHUB_REPOSITORY:-}"
+INSTALLER_HOME="/usr/local/lib/dietpi-tv-setup"
+VERSION_DIR="/usr/local/share/dietpi-tv-setup"
 LOG_FILE="/var/log/dietpi-tv-setup.log"
 DIAG_FILE="/tmp/dietpi-tv-diagnostic.txt"
 NON_INTERACTIVE=false
@@ -18,6 +24,117 @@ ok()   { echo -e "${GREEN}[OK]${NC}   $*" | tee -a "$LOG_FILE"; }
 skip() { echo -e "${CYAN}[SKIP]${NC} $*" | tee -a "$LOG_FILE"; }
 warn() { echo -e "${YELLOW}[WARN]${NC} $*" | tee -a "$LOG_FILE"; }
 err()  { echo -e "${RED}[ERR]${NC}  $*" | tee -a "$LOG_FILE" >&2; }
+
+resolve_github_repository() {
+    local repository="${GITHUB_REPOSITORY:-}"
+    if [[ -z "$repository" && -r "$VERSION_DIR/repository" ]]; then
+        repository=$(<"$VERSION_DIR/repository")
+    fi
+    if [[ -z "$repository" && -d "$PROJECT_DIR/.git" ]] && command -v git >/dev/null 2>&1; then
+        local remote
+        remote=$(git -C "$PROJECT_DIR" remote get-url origin 2>/dev/null || true)
+        remote="${remote%.git}"
+        if [[ "$remote" =~ github\.com[:/]([^/]+/[^/]+)$ ]]; then
+            repository="${BASH_REMATCH[1]}"
+        fi
+    fi
+    repository="${repository%.git}"
+    if [[ ! "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+        err "GitHub repository is not configured. Set TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO."
+        return 1
+    fi
+    printf '%s\n' "$repository"
+}
+
+fetch_latest_release() {
+    local repository="$1"
+    local release_json release_metadata
+    if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+        err "Update checks require curl and python3."
+        return 1
+    fi
+    if ! release_json=$(curl -fsSL "https://api.github.com/repos/${repository}/releases/latest"); then
+        err "Could not query the latest GitHub release for ${repository}."
+        return 1
+    fi
+    if ! release_metadata=$(python3 -c 'import json,sys; r=json.load(sys.stdin); assets={x.get("name"):x for x in r.get("assets",[])}; a=assets.get("install.sh"); c=assets.get("install.sh.sha256"); print(r.get("tag_name", "")); print(a.get("browser_download_url", "") if a else ""); print(c.get("browser_download_url", "") if c else "")' <<< "$release_json"); then
+        err "GitHub returned invalid release metadata."
+        return 1
+    fi
+    LATEST_TAG="${release_metadata%%$'\n'*}"
+    release_metadata="${release_metadata#*$'\n'}"
+    LATEST_INSTALLER_URL="${release_metadata%%$'\n'*}"
+    LATEST_CHECKSUM_URL="${release_metadata#*$'\n'}"
+    LATEST_VERSION="${LATEST_TAG#v}"
+    if [[ -z "$LATEST_VERSION" || "$LATEST_INSTALLER_URL" != https://github.com/*/releases/download/*/install.sh || "$LATEST_CHECKSUM_URL" != https://github.com/*/releases/download/*/install.sh.sha256 ]]; then
+        err "The latest release does not contain the expected install.sh asset."
+        return 1
+    fi
+}
+
+check_for_update() {
+    local repository="$1"
+    fetch_latest_release "$repository" || return 1
+    local installed_version="unknown"
+    if [[ -r "$VERSION_DIR/VERSION" ]]; then
+        installed_version=$(<"$VERSION_DIR/VERSION")
+    fi
+    if [[ "$installed_version" == "$LATEST_VERSION" ]]; then
+        printf 'DietPi TV setup is up to date (%s).\n' "$installed_version"
+    elif [[ "$installed_version" == "unknown" ]]; then
+        printf 'Latest release: %s (this installation has no recorded version; run --update to upgrade it).\n' "$LATEST_VERSION"
+    else
+        printf 'Update available: %s (installed: %s).\n' "$LATEST_VERSION" "$installed_version"
+    fi
+}
+
+update_installer() {
+    local repository="$1"
+    shift
+    local temporary_directory temporary_installer checksum_file expected_checksum actual_checksum installed_version="unknown"
+    fetch_latest_release "$repository" || return 1
+    if [[ -r "$VERSION_DIR/VERSION" ]]; then
+        installed_version=$(<"$VERSION_DIR/VERSION")
+    fi
+    if [[ "$installed_version" == "$LATEST_VERSION" ]]; then
+        printf 'DietPi TV setup is already at the latest release (%s).\n' "$installed_version"
+        return 0
+    fi
+    if [[ $EUID -ne 0 ]]; then
+        err "Please run updates as root: sudo $0 --update"
+        return 1
+    fi
+    mkdir -p "$INSTALLER_HOME"
+    temporary_directory=$(mktemp -d "$INSTALLER_HOME/.update.XXXXXX")
+    temporary_installer="$temporary_directory/install.sh"
+    checksum_file="$temporary_directory/install.sh.sha256"
+    if ! curl -fL --retry 3 "$LATEST_INSTALLER_URL" -o "$temporary_installer" \
+       || ! curl -fL --retry 3 "$LATEST_CHECKSUM_URL" -o "$checksum_file"; then
+        rm -rf "$temporary_directory"
+        err "Could not download release ${LATEST_TAG}."
+        return 1
+    fi
+    expected_checksum=$(awk 'NR == 1 { print $1 }' "$checksum_file")
+    actual_checksum=$(sha256sum "$temporary_installer" | awk '{ print $1 }')
+    if [[ ! "$expected_checksum" =~ ^[[:xdigit:]]{64}$ || "$expected_checksum" != "$actual_checksum" ]]; then
+        rm -rf "$temporary_directory"
+        err "Checksum verification failed for release ${LATEST_TAG}."
+        return 1
+    fi
+    chmod 755 "$temporary_installer"
+    local forwarded_args=() arg status
+    for arg in "$@"; do
+        [[ "$arg" == "--update" ]] || forwarded_args+=("$arg")
+    done
+    printf 'Starting DietPi TV setup %s...\n' "$LATEST_VERSION"
+    if bash "$temporary_installer" "${forwarded_args[@]}"; then
+        status=0
+    else
+        status=$?
+    fi
+    rm -rf "$temporary_directory"
+    return "$status"
+}
 
 generate_diagnostic_report() {
     local target_user="${TARGET_USER:-dietpi}"
@@ -85,6 +202,8 @@ on_error() {
 
 trap 'on_error $LINENO "$BASH_COMMAND" $?' ERR
 
+UPDATE_REQUESTED=false
+CHECK_UPDATE=false
 for arg in "$@"; do
     case "$arg" in
         --diagnose)
@@ -94,8 +213,30 @@ for arg in "$@"; do
         --non-interactive)
             NON_INTERACTIVE=true
             ;;
+        --version)
+            printf '%s\n' "$INSTALLER_VERSION"
+            exit 0
+            ;;
+        --check-update)
+            CHECK_UPDATE=true
+            ;;
+        --update)
+            UPDATE_REQUESTED=true
+            ;;
     esac
 done
+
+if [[ "$CHECK_UPDATE" == "true" || "$UPDATE_REQUESTED" == "true" ]]; then
+    if ! REPOSITORY=$(resolve_github_repository); then
+        exit 1
+    fi
+    if [[ "$CHECK_UPDATE" == "true" ]]; then
+        check_for_update "$REPOSITORY"
+        exit $?
+    fi
+    update_installer "$REPOSITORY" "$@"
+    exit $?
+fi
 
 if [[ $EUID -ne 0 ]]; then
     err "Please run this script as root: sudo $0"
@@ -150,7 +291,6 @@ if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
 fi
 TARGET_UID=$(id -u "$TARGET_USER")
 rm -f "$TARGET_HOME/.config/flex-launcher/assets/icons/limusic.png"
-
 # --- 2. Enable Raspberry Pi KMS GPU, HDMI Audio & Onboard Wi-Fi ---
 CONFIG_TXT="/boot/firmware/config.txt"
 [[ -f "$CONFIG_TXT" ]] || CONFIG_TXT="/boot/config.txt"
@@ -181,7 +321,6 @@ if [[ -f /etc/asound.conf || -f "$TARGET_HOME/.asoundrc" ]]; then
     rm -f /etc/asound.conf "$TARGET_HOME/.asoundrc"
     ok "Removed legacy ALSA config overrides so vc4-hdmi handles audio natively."
 fi
-
 # --- 3. Install Base Packages, PipeWire, Wi-Fi, Nanoleaf HID & GUI Toolkits ---
 REQUIRED_PKGS=(
     xorg xinit x11-xserver-utils xserver-xorg-legacy
@@ -261,7 +400,6 @@ fi
 
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
-
 # --- 4. Install Flex Launcher ---
 if command -v flex-launcher >/dev/null 2>&1; then
     skip "Flex Launcher is already installed."
@@ -321,7 +459,6 @@ deinterlace=auto
 EOF
     ok "Fladder Flatpak audio, device access, and mpv scaling configured."
 fi
-
 # Shared components used by the fullscreen Tk screens.
 mkdir -p /usr/local/lib
 cat > /usr/local/lib/tv_ui.py << 'PYEOF'
@@ -1614,7 +1751,6 @@ if __name__ == "__main__":
     NanoleafStudioApp().mainloop()
 PYEOF
 chmod +x /usr/local/bin/tv-nanoleaf
-
 # --- 9. Configure Native Wi-Fi Helper & Redesigned 10-Foot Options Screens ---
 log "Installing Wi-Fi manager, System Info, and Audio/UI screens..."
 
@@ -2497,7 +2633,6 @@ if __name__ == "__main__":
     AVSettingsApp().mainloop()
 PYEOF
 chmod +x /usr/local/bin/tv-av-settings
-
 # --- 10. Create Fullscreen & 1080p-Scaled App Launch Wrappers ---
 log "Updating application launch wrappers..."
 
@@ -2550,7 +2685,6 @@ else
 fi
 EOF
 chmod +x /usr/local/bin/launch-jellyfin /usr/local/bin/launch-youtube
-
 # --- 11. Configure Flex Launcher (Obsidian & Warm Amber Theme + Submenu) ---
 log "Updating Flex Launcher theme, custom icons, and Options submenu..."
 FLEX_CFG_DIR="$TARGET_HOME/.config/flex-launcher"
@@ -2724,7 +2858,6 @@ cat > /etc/sudoers.d/tv-power << EOF
 ${TARGET_USER} ALL=(ALL) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart getty@tty1, /bin/systemctl reboot, /bin/systemctl poweroff, /bin/systemctl restart getty@tty1, /usr/local/sbin/tv-wifi-apply, /usr/sbin/iw, /usr/sbin/rfkill, /usr/sbin/ip
 EOF
 chmod 440 /etc/sudoers.d/tv-power
-
 # --- 12. Configure Openbox & X11 1080p DPI ---
 mkdir -p "$TARGET_HOME/.config/openbox"
 cat > "$TARGET_HOME/.config/openbox/rc.xml" << 'EOF'
@@ -2837,7 +2970,6 @@ if __name__ == "__main__":
     main()
 PYEOF
 chmod +x /usr/local/bin/cec-x11-bridge.py
-
 # --- 14. Configure .xinitrc (1080p + PipeWire + Picom + Nanoleaf Daemon + CEC) ---
 cat > "$TARGET_HOME/.xinitrc" << 'EOF'
 #!/usr/bin/env bash
@@ -2892,9 +3024,28 @@ chmod +x "$TARGET_HOME/.xinitrc"
 rm -f /usr/local/bin/tv-diagnose
 cat > /usr/local/bin/tv-diagnose << EOF
 #!/usr/bin/env bash
-exec bash "${SCRIPT_PATH}" --diagnose "\$@"
+exec bash "${INSTALLER_HOME}/install.sh" --diagnose "\$@"
 EOF
 chmod +x /usr/local/bin/tv-diagnose
+
+mkdir -p "$INSTALLER_HOME" "$VERSION_DIR"
+if [[ -f "$SCRIPT_PATH" && "$SCRIPT_PATH" != "$INSTALLER_HOME/install.sh" ]]; then
+    install -m 755 "$SCRIPT_PATH" "$INSTALLER_HOME/install.sh"
+fi
+if [[ -d "$MODULE_DIR" ]]; then
+    cp -a "$MODULE_DIR" "$INSTALLER_HOME/"
+fi
+if [[ -f "$PROJECT_DIR/VERSION" ]]; then
+    install -m 644 "$PROJECT_DIR/VERSION" "$INSTALLER_HOME/VERSION"
+fi
+printf '%s\n' "$INSTALLER_VERSION" > "$VERSION_DIR/VERSION"
+release_repository="${GITHUB_REPOSITORY:-${TV_SETUP_GITHUB_REPOSITORY:-}}"
+if [[ -z "$release_repository" ]]; then
+    release_repository=$(resolve_github_repository 2>/dev/null || true)
+fi
+if [[ "$release_repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    printf '%s\n' "$release_repository" > "$VERSION_DIR/repository"
+fi
 
 if [[ "${ENABLE_AUTOSTART,,}" == "y" ]]; then
     mkdir -p /etc/systemd/system/getty@tty1.service.d

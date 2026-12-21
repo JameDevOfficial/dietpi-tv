@@ -1,12 +1,11 @@
 # IMPORTANT (implement in next release)
 
-- split the install script into multiple files and make it a proper project
-- keep the install script backwards compatible so it can upgrade older versions while still working
-- make a update system (using github releases and a github actipon tu publish releases)
-- make a versioning system
+- [x] split the install script into multiple files and make it a proper project
+- [x] keep the install script backwards compatible so it can upgrade older versions while still working
+- [x] make a update system (using GitHub releases and a GitHub Action to publish releases)
+- [x] make a versioning system
 
-
-# New Features and fixes for later versions 
+# New Features and fixes for later versions
 
 - replace current Jellyfin implementation (fladder) with something better
     - fladder currently has weird fullscreen behaviour
