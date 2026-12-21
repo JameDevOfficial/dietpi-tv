@@ -288,7 +288,7 @@ class ControlOverlay(tk.Tk):
                     rows.append([])
                 rows[-1].append(button)
         self.set_button_rows(rows)
-        self.update_status()
+        self.refresh_status()
 
     def keyboard_rows(self):
         if self.symbol_mode:
