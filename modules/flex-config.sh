@@ -98,14 +98,21 @@ PYEOF
 
 FONT_PATH="$FLEX_CFG_DIR/assets/fonts/OpenSans-Regular.ttf"
 [[ -f "$FONT_PATH" ]] || FONT_PATH="/usr/share/flex-launcher/assets/fonts/OpenSans-Regular.ttf"
-JELLIUM_ENTRY=""
-YOUTUBE_ENTRY="Entry2"
-OPTIONS_ENTRY="Entry3"
-if [[ -x /opt/jellium/JelliumDesktop.AppImage ]]; then
-    JELLIUM_ENTRY="Entry2=Jellium (experimental);${ICON_DIR}/jellium.png;/usr/local/bin/launch-jellium"
-    YOUTUBE_ENTRY="Entry3"
-    OPTIONS_ENTRY="Entry4"
+TEST_CLIENT_ENTRIES="Entry1=Jellyfin Desktop;${ICON_DIR}/jellyfin.png;/usr/local/bin/launch-jellyfin"
+TEST_CLIENT_INDEX=2
+if flatpak info --system nl.jknaapen.fladder >/dev/null 2>&1; then
+    TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Fladder;${ICON_DIR}/jellium.png;/usr/local/bin/launch-fladder"
+    ((TEST_CLIENT_INDEX += 1))
 fi
+if [[ -x /opt/jellium/JelliumDesktop.AppImage ]]; then
+    TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Jellium (experimental);${ICON_DIR}/jellium.png;/usr/local/bin/launch-jellium"
+    ((TEST_CLIENT_INDEX += 1))
+fi
+if command -v kodi >/dev/null 2>&1; then
+    TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Kodi (add-on setup required);${ICON_DIR}/jellium.png;/usr/local/bin/launch-kodi"
+    ((TEST_CLIENT_INDEX += 1))
+fi
+TEST_CLIENT_ENTRIES+=$'\n'"Entry${TEST_CLIENT_INDEX}=Jellyfin Vue (HTTPS);${ICON_DIR}/jellium.png;/usr/local/bin/launch-jellyfin-vue"
 
 cat > "$FLEX_CFG_DIR/config.ini" << EOF
 [General]
@@ -164,10 +171,13 @@ Enabled=false
 Hotkey1=#08;:back
 
 [Main]
-Entry1=Jellyfin Desktop;${ICON_DIR}/jellyfin.png;/usr/local/bin/launch-jellyfin
-${JELLIUM_ENTRY}
-${YOUTUBE_ENTRY}=YouTube;${ICON_DIR}/youtube.png;/usr/local/bin/launch-youtube
-${OPTIONS_ENTRY}=Options;${ICON_DIR}/options.png;:submenu Options
+Entry1=Test Jellyfin Clients;${ICON_DIR}/jellyfin.png;:submenu Jellyfin Clients
+Entry2=YouTube;${ICON_DIR}/youtube.png;/usr/local/bin/launch-youtube
+Entry3=Options;${ICON_DIR}/options.png;:submenu Options
+
+[Jellyfin Clients]
+${TEST_CLIENT_ENTRIES}
+Entry${TEST_CLIENT_INDEX}=Back;${ICON_DIR}/back.png;:back
 
 [Options]
 Entry1=Nanoleaf LEDs;${ICON_DIR}/nanoleaf.png;/usr/local/bin/tv-nanoleaf

@@ -40,20 +40,21 @@ RUN_ID=$(jq -er '.workflow_runs[0].id | numbers' <<< "$RUN_JSON")
 ARTIFACTS_JSON=$(curl -fsSL --connect-timeout 20 --max-time 60 -H 'Accept: application/vnd.github+json' \
     -H 'X-GitHub-Api-Version: 2022-11-28' \
     "${API_ROOT}/actions/runs/${RUN_ID}/artifacts")
-ARTIFACT=$(jq -er '.artifacts[] | select(.name == "linux-appimage-aarch64" and .expired == false) | [.id, .digest, .workflow_run.head_sha] | @tsv' \
-    <<< "$ARTIFACTS_JSON" | head -n 1) || {
+ARTIFACT=$(jq -er 'first(.artifacts[] | select(.name == "linux-appimage-aarch64" and .expired == false) | [.digest, .workflow_run.head_sha] | @tsv)' \\
+    <<< "$ARTIFACTS_JSON") || {
     echo "No unexpired ARM64 Jellium build artifact was found for run ${RUN_ID}." >&2
     exit 1
 }
-IFS=$'\t' read -r ARTIFACT_ID ARTIFACT_DIGEST SOURCE_SHA <<< "$ARTIFACT"
+IFS=$'\t' read -r ARTIFACT_DIGEST SOURCE_SHA <<< "$ARTIFACT"
 if [[ ! "$ARTIFACT_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "GitHub did not provide a valid SHA-256 digest for the Jellium artifact." >&2
     exit 1
 fi
 
 ARCHIVE="${TMP_DIR}/jellium-aarch64.zip"
-curl -fL --retry 3 --connect-timeout 20 --max-time 1800 -H 'Accept: application/vnd.github+json' \
-    "${API_ROOT}/actions/artifacts/${ARTIFACT_ID}/zip" -o "$ARCHIVE"
+curl -fL --retry 3 --connect-timeout 20 --max-time 1800 \
+    "https://nightly.link/${REPOSITORY}/workflows/build-linux-appimage/main/linux-appimage-aarch64.zip" \
+    -o "$ARCHIVE"
 EXPECTED_SHA256="${ARTIFACT_DIGEST#sha256:}"
 ACTUAL_SHA256=$(sha256sum "$ARCHIVE" | awk '{print $1}')
 if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
@@ -92,6 +93,58 @@ echo "Installed Jellium Desktop ARM64 nightly from commit ${SOURCE_SHA}."
 JELLIUM_INSTALL_EOF
 chmod 0755 /usr/local/sbin/tv-install-jellium
 
+install_flathub_app() {
+    local app_id="$1"
+    flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo || return 1
+    if flatpak info --system "$app_id" >/dev/null 2>&1; then
+        flatpak update --system --assumeyes "$app_id"
+    else
+        flatpak install --system --assumeyes flathub "$app_id"
+    fi
+}
+
+INSTALL_FLADDER="${INSTALL_FLADDER:-false}"
+if [[ "$INSTALL_FLADDER" != "true" && "$NON_INTERACTIVE" == "false" ]]; then
+    read -rp "Install Fladder (ARM64 Flatpak) for client testing? (y/n) [n]: " FLADDER_ANSWER
+    if [[ "$FLADDER_ANSWER" =~ ^[Yy]$ ]]; then
+        INSTALL_FLADDER="true"
+    fi
+fi
+if [[ "$INSTALL_FLADDER" == "true" ]]; then
+    log "Installing Fladder from Flathub..."
+    if install_flathub_app nl.jknaapen.fladder 2>&1 | tee -a "$LOG_FILE"; then
+        ok "Fladder installed as a test client."
+    else
+        warn "Fladder installation failed; other clients remain available."
+    fi
+else
+    skip "Fladder not requested."
+fi
+
+INSTALL_KODI_CLIENT="${INSTALL_KODI_CLIENT:-false}"
+if [[ "$INSTALL_KODI_CLIENT" != "true" && "$NON_INTERACTIVE" == "false" ]]; then
+    read -rp "Install Kodi for Jellyfin add-on testing? (y/n) [n]: " KODI_ANSWER
+    if [[ "$KODI_ANSWER" =~ ^[Yy]$ ]]; then
+        INSTALL_KODI_CLIENT="true"
+    fi
+fi
+if [[ "$INSTALL_KODI_CLIENT" == "true" ]]; then
+    if command -v kodi >/dev/null 2>&1; then
+        skip "Kodi is already installed."
+    elif apt-cache show kodi >/dev/null 2>&1; then
+        log "Installing Kodi from the configured Debian/DietPi repositories..."
+        if apt-get install -y --no-install-recommends kodi 2>&1 | tee -a "$LOG_FILE"; then
+            ok "Kodi installed; add Jellyfin for Kodi or JellyCon on first launch."
+        else
+            warn "Kodi installation failed; other clients remain available."
+        fi
+    else
+        warn "Kodi is unavailable from the configured apt repositories; skipping it."
+    fi
+else
+    skip "Kodi client not requested."
+fi
+
 INSTALL_JELLIUM="${INSTALL_JELLIUM:-false}"
 if [[ "$INSTALL_JELLIUM" != "true" && "$NON_INTERACTIVE" == "false" ]]; then
     echo "Jellium is an unofficial nightly ARM64 client; its download is about 350 MB and needs additional temporary disk space."
@@ -100,7 +153,6 @@ if [[ "$INSTALL_JELLIUM" != "true" && "$NON_INTERACTIVE" == "false" ]]; then
         INSTALL_JELLIUM="true"
     fi
 fi
-
 if [[ "$INSTALL_JELLIUM" == "true" ]]; then
     log "Installing the latest verified Jellium Desktop ARM64 nightly..."
     if /usr/local/sbin/tv-install-jellium 2>&1 | tee -a "$LOG_FILE"; then
