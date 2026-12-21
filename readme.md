@@ -16,7 +16,14 @@ information, and optional Nanoleaf ambient lighting.
 - VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
-- HDMI-CEC remote mapping, including Blue/Red focus navigation, and optional boot-to-launcher on TTY1.
+- HDMI-CEC remote mapping with a Green-button in-app overlay for volume,
+  Nanoleaf, optional ALSA bass, zoom, an on-screen keyboard, and app hide/restart.
+
+The overlay works in the X11 session while Jellyfin or YouTube remains running.
+Use the remote's Green button to open/close it; its on-screen keyboard types into
+the text field that was active before opening. Bass controls appear only when
+the system exposes an ALSA `Bass` control. The Back button returns from Flex
+Launcher submenus.
 
 See [`design.md`](design.md) for the installation phases, implementation
 details, assumptions, and system changes.

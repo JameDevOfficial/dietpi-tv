@@ -152,6 +152,9 @@ Enabled=false
 [Screensaver]
 Enabled=false
 
+[Hotkeys]
+Hotkey1=#08;:back
+
 [Main]
 Entry1=Jellyfin;${ICON_DIR}/jellyfin.png;/usr/local/bin/launch-jellyfin
 Entry2=YouTube;${ICON_DIR}/youtube.png;/usr/local/bin/launch-youtube
@@ -171,4 +174,3 @@ cat > /etc/sudoers.d/tv-power << EOF
 ${TARGET_USER} ALL=(ALL) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart getty@tty1, /bin/systemctl reboot, /bin/systemctl poweroff, /bin/systemctl restart getty@tty1, /usr/local/sbin/tv-wifi-apply, /usr/sbin/iw, /usr/sbin/rfkill, /usr/sbin/ip
 EOF
 chmod 440 /etc/sudoers.d/tv-power
-

@@ -1,21 +1,9 @@
-# IMPORTANT (implement in next release)
-
-/
-
 # New Features and fixes for later versions
 
-- add persistent config across installs (for jellyfin url)
-- add Sponsorblock to youtube
-- add an app store system to easily install new apps (only the ones i manually add to the store to make compatible with that setup)
-    - jellyfin
-    - limusic (using the native releases https://github.com/SimoHypers/limusic/releases/tag/native-v2.0.0-beta.2)
-    - youtube
-- add a controll to reduce / increase bass (for the subwoofer i have)
-    - maybe with a remote control keybind?
-- add a button on the remote control to open an overlay with current settings i could want to change while in an app so i dont have to fully exit an app everytime (volume, leds, etc...)
-- make apps minimized and optionally fully restart by a the overlay mentioned above
-- make the back button work in options menu on the remote (i have to move to the far right as of now to go back)
-- when a movie does not have the full screen ratio, the upper half of the led stays black the entire movie. maybe add smart detection if the movie doesnt fill up the screen and add less bright colors for that scenarios on the top
-- add a button somewhere in the options and maybe in a sub menu? to update the programm with the latest release / pre release
-- on screen keyboard? (in the overlay)
-- increase zoom of web pages like jellyfin (in the overlay) and maybe general in apps like youtube
+- [x] Keep Jellyfin server settings in the Jellyfin Desktop profile instead of installer config.
+- [ ] Add SponsorBlock to YouTube.
+- [ ] Add a curated app store for supported apps (Jellyfin, LiMusic native release, YouTube).
+- [x] Add an in-app remote overlay for volume, LEDs, supported bass controls, zoom, keyboard, app hide, and app restart.
+- [x] Make the remote Back key return from Flex Launcher submenus.
+- [ ] Detect letterboxed video and adapt Nanoleaf brightness for unused screen regions.
+- [ ] Add a safe in-app updater for stable/pre-release setup releases.

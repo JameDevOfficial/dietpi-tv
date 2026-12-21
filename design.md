@@ -43,8 +43,8 @@ The script performs these phases in source order:
    reconnect service, plus fullscreen screens for system information, Wi-Fi,
    and audio/display controls.
 8. **Launchers and Flex configuration** — writes Jellyfin and YouTube
-   wrappers, icons, the themed launcher menu, and a sudoers allow-list for
-   selected power and network operations.
+   wrappers, the in-app control overlay, icons, the themed launcher menu, and a
+   sudoers allow-list for selected power and network operations.
 9. **X11, CEC, and autostart** — configures Openbox and DPI, writes the CEC
    bridge and `.xinitrc`, optionally configures TTY1 autologin, fixes target
    home ownership, and prints restart/reboot guidance.
@@ -112,6 +112,15 @@ playback progress to the server while playing, but a sudden power loss can lose
 progress since its last server report. The TV-mode web interface/remote behavior
 is client-version dependent and needs testing on the actual display and remote.
 `launch-youtube` prefers VacuumTube and falls back to Chromium kiosk mode.
+Both launch wrappers record the running app so the overlay can close and restart
+only the selected client. The Green CEC key opens/closes a compact topmost Tk
+panel; its keyboard navigates by arrows/OK and types into the previously active
+app window. It controls PipeWire volume/mute, Nanoleaf brightness and off/mirror
+mode, optional ALSA `Bass`, browser zoom shortcuts, app minimize, and clean app
+restart. App zoom shortcut support depends on the client. The on-screen keyboard
+is most reliable after focusing a text field and may need to be checked per app.
+The Flex `[Hotkeys]` Backspace mapping invokes `:back` in submenus; the CEC Back
+key sends Backspace while Flex is active and Escape elsewhere.
 
 The AV screen controls the default PipeWire sink using `pactl`. System Info
 reads system/network details from procfs, sysfs, `ip`, `iw`, `xrandr`, and USB

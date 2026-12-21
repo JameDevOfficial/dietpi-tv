@@ -38,6 +38,7 @@ KEYMAP = {
     "04": "Right",           # Right
     "71": "Tab",             # Blue -> Next focusable control
     "72": "shift+Tab",       # Red -> Previous focusable control
+    "73": "OVERLAY",         # Green -> Toggle in-app control overlay
     "09": "HOME_MENU",       # Root Menu -> Close active app back to Flex Launcher
     "0a": "HOME_MENU",       # Setup Menu
     "0b": "HOME_MENU",       # Contents Menu
@@ -69,9 +70,19 @@ def send_key(code):
     if code not in KEYMAP:
         return
     key = KEYMAP[code]
-    if key == "HOME_MENU":
+    if key == "OVERLAY":
+        subprocess.Popen(
+            ["/usr/local/bin/tv-overlay.py", "--toggle"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    elif key == "HOME_MENU":
         if "flex" not in get_active_window_name():
             subprocess.run(["xdotool", "key", "Alt+F4"], check=False)
+    elif key == "Escape" and "flex" in get_active_window_name():
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "BackSpace"], check=False)
     else:
         subprocess.run(["xdotool", "key", "--clearmodifiers", key], check=False)
 
