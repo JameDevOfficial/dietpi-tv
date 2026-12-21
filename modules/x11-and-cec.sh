@@ -67,17 +67,30 @@ def get_active_window_name():
         return ""
 
 def send_key(code):
-    if code not in KEYMAP:
+    key = KEYMAP.get(code)
+    if int(code, 16) & 0xF0 == 0x70:
+        try:
+            with open("/tmp/dietpi-tv-overlay.log", "a", encoding="utf-8") as log:
+                log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} CEC color key code={code} action={key or 'unmapped'}\n")
+        except OSError:
+            pass
+    if key is None:
         return
-    key = KEYMAP[code]
     if key == "OVERLAY":
-        subprocess.Popen(
-            ["/usr/local/bin/tv-overlay.py", "--toggle"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        try:
+            subprocess.Popen(
+                ["/usr/local/bin/tv-overlay.py", "--toggle"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as error:
+            try:
+                with open("/tmp/dietpi-tv-overlay.log", "a", encoding="utf-8") as log:
+                    log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} CEC overlay launch failed: {error}\n")
+            except OSError:
+                pass
     elif key == "HOME_MENU":
         if "flex" not in get_active_window_name():
             subprocess.run(["xdotool", "key", "Alt+F4"], check=False)

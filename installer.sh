@@ -207,6 +207,9 @@ generate_diagnostic_report() {
         flatpak override --system --show org.jellyfin.JellyfinDesktop 2>&1 || true
         pgrep -af 'Xorg|openbox|picom|pipewire|wireplumber|flex-launcher|cec-x11-bridge|nanoleaf-daemon|VacuumTube|jellyfin-desktop|chromium' || true
 
+        echo -e "\n--- OVERLAY / CEC LOG ---"
+        tail -n 50 /tmp/dietpi-tv-overlay.log 2>/dev/null || true
+
         echo -e "\n--- RECENT SETUP LOG ---"
         tail -n 30 "$LOG_FILE" 2>/dev/null || true
         echo "====================================================================="

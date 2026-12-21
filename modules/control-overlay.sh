@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import tkinter as tk
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
@@ -21,6 +22,16 @@ RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 PID_FILE = Path(RUNTIME_DIR) / "tv-overlay.pid"
 APP_STATE_FILE = Path(RUNTIME_DIR) / "tv-current-app"
 NANOLEAF_SOCKET = Path(RUNTIME_DIR) / "nanoleaf.sock"
+LOG_FILE = Path("/tmp/dietpi-tv-overlay.log")
+
+
+def log_event(message):
+    try:
+        with LOG_FILE.open("a", encoding="utf-8") as log:
+            log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+
 
 def command(args, timeout=2):
     try:
@@ -38,28 +49,32 @@ def read_app_state():
 
 
 def toggle_overlay():
+    log_event("overlay toggle requested")
     try:
         pid = int(PID_FILE.read_text().strip())
         os.kill(pid, 0)
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
         if os.path.abspath(__file__).encode() not in cmdline:
             raise ValueError("stale overlay PID")
+        log_event(f"closing overlay pid={pid}")
         os.kill(pid, signal.SIGTERM)
         return
     except (OSError, ValueError):
         pass
 
-    child = subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--show"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
     try:
+        with LOG_FILE.open("a", encoding="utf-8") as log:
+            child = subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "--show"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+                start_new_session=True,
+            )
+        log_event(f"started overlay pid={child.pid} display={os.environ.get('DISPLAY', '')}")
         PID_FILE.write_text(str(child.pid))
-    except OSError:
-        pass
+    except (OSError, subprocess.SubprocessError) as error:
+        log_event(f"failed to start overlay: {error}")
 
 
 def nanoleaf_request(payload):
@@ -401,6 +416,9 @@ class ControlOverlay(tk.Tk):
         self.set_focus(row, col)
 
     def send_key_to_app(self, key):
+        if not self.app_kind:
+            self.status.configure(text="Launch Jellyfin or YouTube to use app keyboard/zoom controls")
+            return
         if not self.target_window:
             self.status.configure(text="No app window was active when the overlay opened")
             return
@@ -509,6 +527,9 @@ class ControlOverlay(tk.Tk):
         self.send_key_to_app(key)
 
     def hide_app(self):
+        if not self.app_kind:
+            self.close()
+            return
         if self.target_window:
             result = command(["wmctrl", "-ir", str(self.target_window), "-b", "add,hidden"])
             if result is None or result.returncode != 0:
@@ -574,8 +595,13 @@ if __name__ == "__main__":
     if "--toggle" in sys.argv:
         toggle_overlay()
     else:
-        app = ControlOverlay()
-        signal.signal(signal.SIGTERM, app.on_close_signal)
-        app.mainloop()
+        try:
+            log_event(f"opening overlay display={os.environ.get('DISPLAY', '')}")
+            app = ControlOverlay()
+            signal.signal(signal.SIGTERM, app.on_close_signal)
+            app.mainloop()
+        except Exception:
+            log_event(traceback.format_exc())
+            raise
 PYEOF
 chmod +x /usr/local/bin/tv-overlay.py

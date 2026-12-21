@@ -113,8 +113,9 @@ progress since its last server report. The TV-mode web interface/remote behavior
 is client-version dependent and needs testing on the actual display and remote.
 `launch-youtube` prefers VacuumTube and falls back to Chromium kiosk mode.
 Both launch wrappers record the running app so the overlay can close and restart
-only the selected client. The Green CEC key opens/closes a compact topmost Tk
-panel; its keyboard navigates by arrows/OK and types into the previously active
+only the selected client. The Green CEC key toggles a compact topmost Tk panel;
+it is also available from Options → Quick Controls. Its keyboard navigates by
+arrows/OK and types into the previously active
 app window. It controls PipeWire volume/mute, Nanoleaf brightness and off/mirror
 mode, optional ALSA `Bass`, browser zoom shortcuts, app minimize, and clean app
 restart. App zoom shortcut support depends on the client. The on-screen keyboard
