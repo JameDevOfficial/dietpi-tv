@@ -1,0 +1,83 @@
+name: Update nightly release
+
+on:
+    push:
+        branches:
+            - master
+    schedule:
+        - cron: "17 4 * * *"
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+concurrency:
+    group: rolling-nightly-release
+    cancel-in-progress: false
+
+jobs:
+    nightly:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Check out the latest default-branch commit
+              uses: actions/checkout@v4
+              with:
+                  ref: ${{ github.event.repository.default_branch }}
+
+            - name: Build and validate installer
+              id: build
+              env:
+                  TV_SETUP_GITHUB_REPOSITORY: ${{ github.repository }}
+                  NIGHTLY_VERSION: 0.0.0-nightly.${{ github.run_number }}.${{ github.run_attempt }}
+              run: |
+                  SOURCE_SHA="$(git rev-parse HEAD)"
+                  bash -n installer.sh
+                  bash -n build-installer.sh
+                  for file in modules/*.sh; do bash -n "$file"; done
+                  TV_SETUP_VERSION="$NIGHTLY_VERSION" ./build-installer.sh dist/install.sh
+                  bash -n dist/install.sh
+                  sha256sum dist/install.sh > dist/install.sh.sha256
+
+                  {
+                    printf '%s\n\n' 'Automated rolling nightly build from the latest default-branch commit.'
+                    printf 'Installer version: %s\n' "$NIGHTLY_VERSION"
+                    printf 'Commit: %s\n' "$SOURCE_SHA"
+                    printf 'Built: %s\n' "$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+                    printf '\nThis prerelease is replaced by the next successful nightly build.\n'
+                  } > "$RUNNER_TEMP/nightly-notes.md"
+                  echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+            - name: Update the single rolling nightly release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SOURCE_SHA: ${{ steps.build.outputs.source_sha }}
+                  NIGHTLY_VERSION: 0.0.0-nightly.${{ github.run_number }}.${{ github.run_attempt }}
+              run: |
+                  NIGHTLY_TAG=nightly
+
+                  if gh release view "$NIGHTLY_TAG" >/dev/null 2>&1; then
+                    mapfile -t stale_assets < <(
+                      gh release view "$NIGHTLY_TAG" --json assets \
+                        --jq '.assets[].name | select(. != "install.sh" and . != "install.sh.sha256")'
+                    )
+                    for asset in "${stale_assets[@]}"; do
+                      gh release delete-asset "$NIGHTLY_TAG" "$asset" --yes
+                    done
+
+                    gh release upload "$NIGHTLY_TAG" \
+                      dist/install.sh dist/install.sh.sha256 --clobber
+                    git push --force origin "$SOURCE_SHA:refs/tags/$NIGHTLY_TAG"
+                    gh release edit "$NIGHTLY_TAG" \
+                      --title "Nightly build" \
+                      --notes-file "$RUNNER_TEMP/nightly-notes.md" \
+                      --prerelease \
+                      --target "$SOURCE_SHA"
+                  else
+                    git push --force origin "$SOURCE_SHA:refs/tags/$NIGHTLY_TAG"
+                    gh release create "$NIGHTLY_TAG" \
+                      dist/install.sh dist/install.sh.sha256 \
+                      --title "Nightly build" \
+                      --notes-file "$RUNNER_TEMP/nightly-notes.md" \
+                      --prerelease \
+                      --target "$SOURCE_SHA"
+                  fi
