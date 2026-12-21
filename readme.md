@@ -51,6 +51,7 @@ sudo bash ./install.sh --diagnose
 sudo bash ./install.sh --version
 sudo bash ./install.sh --check-update
 sudo bash ./install.sh --update
+sudo bash ./install.sh --update-nightly
 sudo bash ./install.sh --check-update --pre-release
 sudo bash ./install.sh --update --pre-release
 ```
@@ -66,9 +67,11 @@ is not a dry run. `--diagnose` collects system details into
 version. `--check-update` checks the latest GitHub release, and `--update`
 downloads and runs its standalone installer (the full provisioning process,
 not a package-only update). Add `--non-interactive` to `--update` to skip
-prompts. Pre-releases are opt-in with `--pre-release` on either update
-command; ordinary checks and updates remain on the stable channel. Source
-checkouts need `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO` for update commands
+prompts. Pre-releases are opt-in with `--pre-release`; use
+`--update-nightly` to directly install the rolling nightly build. Add
+`--non-interactive` to that command to skip prompts. Ordinary updates remain on
+the stable channel. Source checkouts need `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO`
+for update commands
 unless an `origin` remote can be detected.
 
 ## Platform assumptions

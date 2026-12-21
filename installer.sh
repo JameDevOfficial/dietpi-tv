@@ -153,7 +153,7 @@ update_installer() {
         return 0
     fi
     if [[ $EUID -ne 0 ]]; then
-        err "Please run updates as root: sudo $0 --update"
+        err "Please run updates as root: sudo $0 --update (or --update-nightly for nightly)."
         return 1
     fi
     mkdir -p "$INSTALLER_HOME"
@@ -176,7 +176,7 @@ update_installer() {
     chmod 755 "$temporary_installer"
     local forwarded_args=() arg status
     for arg in "$@"; do
-        [[ "$arg" == "--update" || "$arg" == "--pre-release" ]] || forwarded_args+=("$arg")
+        [[ "$arg" == "--update" || "$arg" == "--update-nightly" || "$arg" == "--pre-release" ]] || forwarded_args+=("$arg")
     done
     if [[ "$LATEST_IS_PRERELEASE" == "true" ]]; then
         printf 'Starting DietPi TV setup pre-release %s...\n' "$LATEST_VERSION"
@@ -281,6 +281,10 @@ for arg in "$@"; do
             ;;
         --update)
             UPDATE_REQUESTED=true
+            ;;
+        --update-nightly)
+            UPDATE_REQUESTED=true
+            USE_PRERELEASE=true
             ;;
         --pre-release)
             USE_PRERELEASE=true

@@ -20,7 +20,8 @@ scripts and configuration files.
   source changes. A suffix such as `-rc1` publishes a GitHub prerelease. The
   rolling `nightly` prerelease is updated by `.github/workflows/nightly.yml` on
   pushes to `master`, daily, and by manual dispatch; device prerelease updates
-  require the explicit `--pre-release` flag.
+  require the explicit `--pre-release` flag or the dedicated `--update-nightly`
+  command.
 - Make focused changes and inspect each heredoc boundary before editing.
   Quoting and delimiter changes affect which interpreter consumes the code.
 - Search for consumers of generated paths before changing a script name or

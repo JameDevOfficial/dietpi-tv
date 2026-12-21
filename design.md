@@ -136,7 +136,8 @@ enumeration.
 ## Inputs and assumptions
 
 - Installation flags: `--diagnose` and `--non-interactive`; update flags:
-  `--version`, `--check-update`, `--update`, and optional `--pre-release`.
+  `--version`, `--check-update`, `--update`, `--update-nightly`, and optional
+  `--pre-release`.
   Unknown arguments are ignored.
 - Interactive values: target Linux username and TTY1 autostart. Jellyfin
   server URL and credentials are entered in Jellyfin Desktop on first launch.
@@ -162,8 +163,9 @@ uses the nearest tag or `0.0.0-dev` when no tag is available. The updater
 verifies the checksum before executing a downloaded asset. `--version` prints
 the current installer version. `--check-update` queries the latest stable
 GitHub release, and `--update` downloads that asset and runs the full
-provisioning process.
-Add `--pre-release` to either update command to opt into the latest prerelease.
+provisioning process. Add `--pre-release` to either update command to opt into
+the latest prerelease, or use `--update-nightly` to directly select the rolling
+`nightly` prerelease without an additional flag.
 Installed version and repository metadata are stored under
 `/usr/local/share/dietpi-tv-setup`, and the canonical installer (plus source
 modules for checkout installs) under
