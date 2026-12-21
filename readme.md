@@ -59,7 +59,7 @@ Run the syntax-only checks before making changes:
 ```sh
 bash -n installer.sh
 bash -n build-installer.sh
-env -u TV_SETUP_GITHUB_REPOSITORY ./build-installer.sh install.sh
+TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh install.sh
 bash -n install.sh
 TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh
 bash -n dist/install.sh
@@ -70,8 +70,8 @@ push a matching `v<VERSION>` tag (for example, `v0.1.0`). The GitHub Actions
 workflow builds and publishes the self-contained `install.sh` and its SHA-256
 checksum; the updater verifies the checksum before running a downloaded release.
 The build script inlines the modules in the same phase order used by the
-source entry point. Run it without a repository setting to regenerate the
-standalone root `install.sh`; set the repository when building a release asset.
+source entry point. The root bundle embeds the configured repository when one is available; pass
+`TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO` explicitly for reproducible builds.
 
 This validates Bash syntax only; it does not execute the script or validate
 embedded Python and generated configuration. The installer modifies boot,

@@ -23,7 +23,7 @@ jobs:
                   test "$RELEASE_TAG" = "v$(cat VERSION)"
                   bash -n installer.sh
                   bash -n build-installer.sh
-                  env -u TV_SETUP_GITHUB_REPOSITORY ./build-installer.sh install.sh
+                  ./build-installer.sh install.sh
                   git --no-pager diff --exit-code -- install.sh
                   ./build-installer.sh dist/install.sh
                   bash -n install.sh

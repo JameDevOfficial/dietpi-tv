@@ -26,7 +26,7 @@ configuration files.
 1. Run `bash -n installer.sh`, `bash -n install.sh`, and `bash -n build-installer.sh` after Bash
    changes. These are syntax-only and do not run the installer.
 2. Build the standalone root artifact with
-   `env -u TV_SETUP_GITHUB_REPOSITORY ./build-installer.sh install.sh`, then
+   `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh install.sh`, then
    build the release bundle with
    `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh`.
    Run `bash -n install.sh` and `bash -n dist/install.sh` to validate the bundles.
