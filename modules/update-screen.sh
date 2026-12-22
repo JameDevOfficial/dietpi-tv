@@ -5,6 +5,9 @@ cat > /usr/local/bin/tv-update-askpass << 'PYEOF'
 import sys
 import tkinter as tk
 
+sys.path.insert(0, "/usr/local/lib")
+from tv_surface import ACCENT, DIM, FOCUS, INK, SURFACE, TEXT
+
 
 ALPHA_ROWS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm-_.")
 SYMBOL_ROWS = ("!@#$%^&*()", "`~[]{}\\|", ";:'\"<>,./?", "&-=+%")
@@ -14,13 +17,23 @@ CONTROL_SPANS = (1, 1, 2, 2, 1, 1, 2)
 
 def main():
     answer = {"password": None}
-    state = {"symbols": False, "shifted": False, "focus_row": 0, "focus_index": 0}
+    state = {
+        "symbols": False,
+        "shifted": False,
+        "focus_row": len(ALPHA_ROWS),
+        "focus_index": CONTROL_KEYS.index("CANCEL"),
+    }
     root = tk.Tk()
     root.title("Administrator authentication")
-    root.configure(bg="#111116")
+    root.configure(bg=INK)
     root.resizable(False, False)
-    width, height = 980, 660
-    root.update_idletasks()
+    width = min(1060, round(root.winfo_screenwidth() * 0.9))
+    height = min(680, round(root.winfo_screenheight() * 0.88))
+    scale = min(width / 1060, height / 680)
+
+    def font(size, weight="normal"):
+        return "DejaVu Sans", -max(12, round(size * scale)), weight
+
     x = max(0, (root.winfo_screenwidth() - width) // 2)
     y = max(0, (root.winfo_screenheight() - height) // 2)
     root.geometry(f"{width}x{height}+{x}+{y}")
@@ -29,22 +42,48 @@ def main():
     tk.Label(
         root,
         text="Administrator password",
-        font=("DejaVu Sans", 24, "bold"),
-        fg="#F4F1EA",
-        bg="#111116",
-    ).pack(pady=(22, 6))
+        font=font(34, "bold"),
+        fg=TEXT,
+        bg=INK,
+    ).pack(pady=(round(height * 0.036), 4))
     tk.Label(
         root,
-        text="Use arrows + OK with the remote, or type on a keyboard. Password input is hidden.",
-        font=("DejaVu Sans", 13),
-        fg="#A8A298",
-        bg="#111116",
-    ).pack(pady=(0, 14))
-    password = tk.Entry(root, show="*", font=("DejaVu Sans", 20), width=38)
-    password.pack(padx=32, pady=(0, 16), ipady=8)
-    keyboard = tk.Frame(root, bg="#111116")
-    keyboard.pack(padx=20, pady=(0, 16))
+        text="Use the on-screen keys, or type the password and press Enter.",
+        font=font(19),
+        fg=DIM,
+        bg=INK,
+    ).pack(pady=(0, 10))
+    password = tk.Entry(
+        root, show="•", font=font(28), bg=SURFACE, fg=TEXT, insertbackground=ACCENT,
+        relief="flat", highlightthickness=2, highlightbackground=SURFACE,
+        highlightcolor=ACCENT, exportselection=False,
+    )
+    password.pack(fill="x", padx=round(width * 0.2), pady=(0, 14), ipady=8)
+    keyboard = tk.Frame(root, bg=INK)
+    keyboard.pack(fill="both", expand=True, padx=round(width * 0.06))
+    for column in range(sum(CONTROL_SPANS)):
+        keyboard.columnconfigure(column, weight=1, uniform="key")
+    for row in range(len(ALPHA_ROWS) + 1):
+        keyboard.rowconfigure(row, weight=1, uniform="key")
+    tk.Label(
+        root, text="↑ ↓ ← →  Move     OK  Select     Esc  Cancel     •     Physical keyboard supported",
+        font=font(17), fg=DIM, bg=INK,
+    ).pack(pady=(10, round(height * 0.025)))
     focus_rows = []
+
+    def highlight_focus(row_index, index):
+        for r, row in enumerate(focus_rows):
+            for c, (button, _) in enumerate(row):
+                selected = (r, c) == (row_index, index)
+                button.configure(bg=FOCUS if selected else SURFACE, fg=INK if selected else TEXT)
+
+    def focus_key(row_index, index):
+        state["focus_row"], state["focus_index"] = row_index, index
+        focus_rows[row_index][index][0].focus_set()
+        highlight_focus(row_index, index)
+
+    def bind_keyboard(widget):
+        widget.bindtags(("AskpassKeys", *widget.bindtags()))
 
     def insert_text(value):
         if value == "SPACE":
@@ -96,13 +135,14 @@ def main():
                 button = tk.Button(
                     keyboard,
                     text=shown,
-                    font=("DejaVu Sans", 16, "bold"),
-                    width=5,
-                    height=2,
+                    font=font(26, "bold"), relief="flat", borderwidth=0,
+                    activebackground=ACCENT, activeforeground=INK,
                     command=lambda value=shown: insert_text(value),
                     takefocus=True,
                 )
+                bind_keyboard(button)
                 button.grid(row=row_index, column=column, padx=3, pady=3, sticky="nsew")
+                button.bind("<FocusIn>", lambda _event, r=row_index, c=column: focus_key(r, c))
                 row_buttons.append((button, column + 0.5))
             focus_rows.append(row_buttons)
 
@@ -110,17 +150,22 @@ def main():
         control_row = []
         column = 0
         for key, span in zip(CONTROL_KEYS, CONTROL_SPANS):
-            label = "ABC" if key == "ABC/SYM" and state["symbols"] else "SYM" if key == "ABC/SYM" else key.title()
+            label = key.title()
+            if key == "ABC/SYM":
+                label = "ABC" if state["symbols"] else "SYM"
+            elif key == "OK":
+                label = "OK"
             button = tk.Button(
                 keyboard,
                 text=label,
-                font=("DejaVu Sans", 12, "bold"),
-                width=max(5, span * 5),
-                height=2,
+                font=font(17, "bold"), relief="flat", borderwidth=0,
+                activebackground=ACCENT, activeforeground=INK,
                 command=lambda value=key: control_action(value),
                 takefocus=True,
             )
+            bind_keyboard(button)
             button.grid(row=row_index, column=column, columnspan=span, padx=3, pady=3, sticky="nsew")
+            button.bind("<FocusIn>", lambda _event, c=len(control_row): focus_key(len(rows), c))
             control_row.append((button, column + span / 2))
             column += span
         focus_rows.append(control_row)
@@ -128,7 +173,7 @@ def main():
         state["focus_index"] = min(
             state["focus_index"], len(focus_rows[state["focus_row"]]) - 1
         )
-        focus_rows[state["focus_row"]][state["focus_index"]][0].focus_set()
+        focus_key(state["focus_row"], state["focus_index"])
 
     def move_focus(event):
         row_index = state["focus_row"]
@@ -146,23 +191,22 @@ def main():
                 range(len(focus_rows[next_row])),
                 key=lambda candidate: abs(focus_rows[next_row][candidate][1] - center),
             )
-        focus_rows[state["focus_row"]][state["focus_index"]][0].focus_set()
+        focus_key(state["focus_row"], state["focus_index"])
         return "break"
 
     def handle_key(event):
-        if event.widget is password:
-            if event.keysym in ("Return", "KP_Enter"):
-                submit()
-                return "break"
-            if event.keysym == "Escape":
-                cancel()
-                return "break"
-            return None
-        if event.keysym in ("Left", "Right", "Up", "Down"):
+        if event.keysym in ("Left", "Right", "Up", "Down") and (
+            event.widget is not password or event.keysym in ("Up", "Down")
+        ):
             return move_focus(event)
         if event.keysym == "Escape":
             cancel()
             return "break"
+        if event.widget is password:
+            if event.keysym in ("Return", "KP_Enter"):
+                submit()
+                return "break"
+            return None
         if event.keysym == "BackSpace":
             erase_last()
             return "break"
@@ -170,14 +214,20 @@ def main():
             row = focus_rows[state["focus_row"]]
             row[state["focus_index"]][0].invoke()
             return "break"
-        if event.char and event.char.isprintable():
-            insert_text(event.char)
+        if event.char and event.char.isprintable() and not event.state & 0xC:
+            password.focus_set()
+            password.insert(tk.INSERT, event.char)
             return "break"
         return None
 
-    root.bind_all("<KeyPress>", handle_key)
+    root.bind_class("AskpassKeys", "<KeyPress>", handle_key)
+    root.bind_class("AskpassKeys", "<KeyRelease-space>", lambda event: "break" if event.widget is not password else None)
+    bind_keyboard(password)
+    password.bind("<FocusIn>", lambda _event: highlight_focus(-1, -1))
     root.protocol("WM_DELETE_WINDOW", cancel)
     render_keyboard()
+    initial_button = focus_rows[state["focus_row"]][state["focus_index"]][0]
+    initial_button.bind("<Map>", lambda event: event.widget.focus_force())
     root.mainloop()
     if answer["password"] is None:
         return 1
@@ -204,25 +254,14 @@ import sys
 import threading
 import time
 import tkinter as tk
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
-from tv_ui import (
-    AMBER,
-    BG_CANVAS,
-    BG_CARD,
-    BG_ELEVATED,
-    BG_FOCUS,
-    BORDER_SUB,
-    CORAL,
-    IVORY,
-    MINT,
-    PillBadge,
-    RoundedCard,
-    STONE,
-)
+from tv_surface import Deck, INK
 
 INSTALLER_PATH = "/usr/local/lib/dietpi-tv-setup/install.sh"
+VERSION_PATH = Path("/usr/local/share/dietpi-tv-setup/VERSION")
 ASKPASS_PATH = "/usr/local/bin/tv-update-askpass"
 SUDO_PATH = "/usr/bin/sudo"
 SHELL_PATH = "/bin/bash"
@@ -231,20 +270,74 @@ PROCESS_POLL_INTERVAL = 0.1
 PROCESS_TERM_GRACE = 0.5
 PROCESS_KILL_GRACE = 0.5
 PROCESS_WAIT_TIMEOUT = 0.5
-CHANNELS = ("stable", "pre-release")
-CHANNEL_TITLES = {
-    "stable": "Stable releases",
-    "pre-release": "Pre-releases",
+CHANNELS = {
+    "stable": ("Stable", ()),
+    "pre-release": ("Pre-release", ("--pre-release",)),
+    "nightly": ("Nightly", ("--nightly",)),
 }
+VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?"
+TAG = r"[A-Za-z0-9][A-Za-z0-9.-]*"
+CHECKSUM = r"[0-9a-f]{64}"
 
 
 def build_check_command(channel, installer_path=INSTALLER_PATH):
     if channel not in CHANNELS:
         raise ValueError(f"Unsupported update channel: {channel}")
-    command = ["bash", installer_path, "--check-update"]
-    if channel == "pre-release":
-        command.append("--pre-release")
-    return command
+    return [SHELL_PATH, installer_path, "--check-update", "--check-details", *CHANNELS[channel][1]]
+
+
+@dataclass(frozen=True)
+class CheckedRelease:
+    tag: str
+    version: str
+    checksum: str
+
+    def arguments(self):
+        if not (
+            re.fullmatch(TAG, self.tag)
+            and re.fullmatch(VERSION, self.version)
+            and re.fullmatch(CHECKSUM, self.checksum)
+        ):
+            raise ValueError("Invalid checked release identity. Check the channel again.")
+        return [
+            f"--checked-tag={self.tag}",
+            f"--checked-version={self.version}",
+            f"--checked-checksum={self.checksum}",
+        ]
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    status: str
+    installed: str
+    version: str = ""
+    release: CheckedRelease | None = None
+
+
+def parse_check(output):
+    fields = output.split("\t")
+    if len(fields) >= 2:
+        status, installed, *details = fields
+        if installed == "unknown" or re.fullmatch(VERSION, installed):
+            if status == "unavailable" and not details:
+                return CheckResult(status, installed)
+            if status == "current" and details == [installed] and installed != "unknown":
+                return CheckResult(status, installed, installed)
+            if status == "available" and len(details) == 3:
+                version, tag, checksum = details
+                if installed != version:
+                    release = CheckedRelease(tag, version, checksum)
+                    release.arguments()
+                    return CheckResult(status, installed, version, release)
+    raise ValueError("The installer did not return a valid update check result.")
+
+
+def installed_version():
+    try:
+        version = VERSION_PATH.read_text().strip()
+    except (OSError, UnicodeError):
+        return "unknown"
+    return version if re.fullmatch(VERSION, version) else "unknown"
 
 
 def current_session_username():
@@ -297,6 +390,7 @@ def is_root_managed_file(path, executable=False):
 def build_apply_command(
     channel,
     session_user,
+    release,
     installer_path=INSTALLER_PATH,
     sudo_path=SUDO_PATH,
 ):
@@ -304,7 +398,9 @@ def build_apply_command(
         raise ValueError(f"Unsupported update channel: {channel}")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", session_user or "") or session_user.startswith("-"):
         raise ValueError("A valid existing TV session account is required")
-    command = [
+    if not isinstance(release, CheckedRelease):
+        raise ValueError("Check the channel before applying an update.")
+    return [
         sudo_path,
         "-A",
         "--",
@@ -313,10 +409,9 @@ def build_apply_command(
         "--update",
         "--in-app-update",
         f"--session-user={session_user}",
+        *CHANNELS[channel][1],
+        *release.arguments(),
     ]
-    if channel == "pre-release":
-        command.append("--pre-release")
-    return command
 
 
 def signal_process_group(process_group_id, signal_number):
@@ -449,6 +544,7 @@ class UpdateApplyTask:
         self,
         channel,
         session_user,
+        release,
         output_queue=None,
         installer_path=INSTALLER_PATH,
         askpass_path=ASKPASS_PATH,
@@ -456,6 +552,7 @@ class UpdateApplyTask:
     ):
         self.channel = channel
         self.session_user = session_user
+        self.release = release
         self.output_queue = output_queue or queue.Queue()
         self.installer_path = installer_path
         self.askpass_path = askpass_path
@@ -468,6 +565,7 @@ class UpdateApplyTask:
             command = build_apply_command(
                 self.channel,
                 self.session_user,
+                self.release,
                 self.installer_path,
                 self.sudo_path,
             )
@@ -497,22 +595,28 @@ class UpdateApplyTask:
                 env=environment,
             )
             recent_output = []
+            last_error = ""
+            restart_guidance = ""
             if process.stdout is not None:
                 for line in process.stdout:
-                    line = re.sub(r"\x1b\[[0-9;]*m", "", line).rstrip()
+                    line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
                     if line:
                         self.output_queue.put(("output", line))
                         recent_output.append(line)
-                        recent_output = recent_output[-4:]
+                        recent_output = recent_output[-2:]
+                        if line.startswith("[ERR]"):
+                            last_error = line.removeprefix("[ERR]").strip()
+                        if line.startswith("[OK]") and "Setup complete!" in line:
+                            restart_guidance = line.split("Setup complete!", 1)[1].strip()
                 process.stdout.close()
             return_code = process.wait()
         except OSError as error:
             return False, f"Could not start the authenticated update: {error}"
 
         if return_code == 0:
-            return True, "Setup update completed. Follow any restart guidance shown above."
-        details = "\n".join(recent_output)
-        suffix = f"\n{details}" if details else ""
+            return True, restart_guidance or "Setup update completed."
+        details = last_error or " ".join(recent_output)
+        suffix = f"\n\n{details[:230]}" if details else ""
         return False, f"Setup update failed (exit code {return_code}).{suffix}"
 
 
@@ -520,340 +624,182 @@ class UpdateScreen(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("TV Setup Updates")
-        self.configure(bg=BG_CANVAS)
+        self.configure(bg=INK)
         self.attributes("-fullscreen", True)
-        self.bind("<Escape>", lambda _event: self.close())
-        self.bind("<BackSpace>", lambda _event: self.close())
-        self.bind("<Alt-F4>", lambda _event: self.close())
-        self.bind("<Up>", self.move_focus_up)
-        self.bind("<Down>", self.move_focus_down)
-        self.bind("<Left>", self.select_stable)
-        self.bind("<Right>", self.select_prerelease)
-        self.bind("<Return>", self.activate)
-        self.bind("<KP_Enter>", self.activate)
+        for key in ("Escape", "BackSpace", "Alt-F4"):
+            self.bind(f"<{key}>", self.close)
+        for key, step in (("Up", -1), ("Left", -1), ("Down", 1), ("Right", 1)):
+            self.bind(f"<{key}>", lambda _event, delta=step: self.move_focus(delta))
+        for key in ("Return", "KP_Enter"):
+            self.bind(f"<{key}>", self.activate)
+        self.bind("<Map>", self.focus_on_map)
         self.protocol("WM_DELETE_WINDOW", self.close)
 
-        self.selected_channel = "stable"
+        self.deck = Deck(self, "Setup updates")
+        self.rows = []
         self.focus_index = 0
-        self.checking = False
+        self.installed = installed_version()
+        self.channel = None
+        self.result = None
+        self.heading = "Choose a release channel"
+        self.detail = "Stable is the default. Pre-release and Nightly are optional test builds; each must be checked and confirmed separately."
+        self.confirming = False
         self.closing = False
         self.check_task = None
         self.check_thread = None
-        self.apply_thread = None
         self.applying = False
         self.apply_queue = queue.Queue()
         self.result_queue = queue.Queue()
-        self.last_check_channel = None
-        self.last_check_success = False
         self.session_user = current_session_username()
-        self.option_rows = []
+        self.render()
 
-        header = tk.Frame(self, bg=BG_CANVAS)
-        header.pack(fill="x", padx=56, pady=(34, 12))
-        title_block = tk.Frame(header, bg=BG_CANVAS)
-        title_block.pack(side="left")
-        tk.Label(
-            title_block,
-            text="SYSTEM MAINTENANCE",
-            font=("DejaVu Sans", 13, "bold"),
-            fg=AMBER,
-            bg=BG_CANVAS,
-        ).pack(anchor="w")
-        tk.Label(
-            title_block,
-            text="Setup updates",
-            font=("DejaVu Sans", 30, "bold"),
-            fg=IVORY,
-            bg=BG_CANVAS,
-        ).pack(anchor="w")
-        self.status_badge = PillBadge(
-            header, text="CHECK + APPLY", fg=MINT, bg=BG_CARD, border=BORDER_SUB
-        )
-        self.status_badge.pack(side="right")
+    def focus_on_map(self, event):
+        if event.widget is self:
+            self.after_idle(self.focus_force)
 
-        workspace = tk.Frame(self, bg=BG_CANVAS)
-        workspace.pack(fill="both", expand=True, padx=120, pady=(0, 12))
-        card = RoundedCard(
-            workspace,
-            radius=24,
-            bg_color=BG_CARD,
-            border_color=BORDER_SUB,
-            pad_x=42,
-            pad_y=34,
-        )
-        card.pack(fill="both", expand=True)
-        content = card.inner
+    def render(self):
+        heading, detail = self.heading, self.detail
+        hint = "↑ ↓ ← →   Browse      OK   Select      Back   Close"
+        installed = self.installed if self.installed != "unknown" else "Not recorded"
+        if self.confirming:
+            title = CHANNELS[self.channel][0]
+            release = self.result.release
+            heading = "Run the full setup installer?"
+            detail = (
+                "Setup can change system packages, apps and files in the TV account’s home. "
+                "It preserves the TV account and TTY1 autostart. "
+                "There is no general rollback, and setup cannot be canceled once it starts."
+            )
+            self.rows = [
+                ("cancel", "Cancel", "Return to updates"),
+                ("install", "Apply update", f"{title}  ·  {release.version}"),
+            ]
+            hint = "↑ ↓ ← →   Choose      OK   Select      Back   Cancel"
+        elif self.applying or self.check_task is not None:
+            title = CHANNELS[self.channel][0]
+            version = self.result.version if self.result else "Checking…"
+            self.rows = [("busy", title, version)]
+            hint = "Keep the device powered on" if self.applying else "Back   Cancel check and close"
+        else:
+            self.rows = []
+            for channel, (title, _) in CHANNELS.items():
+                value = "Check" if channel == "stable" else "Opt-in · Check"
+                if self.channel == channel and self.result:
+                    value = self.result.version or "No release"
+                self.rows.append((channel, title, value))
+            if self.can_apply_update():
+                self.rows.append(("confirm", "Review update", "Administrator access"))
+            self.rows.append(("close", "Back", "Close updates"))
+        detail = f"Installed: {installed}\n\n{detail}"
+        self.deck.show([row[1:] for row in self.rows], self.focus_index, heading, detail, hint)
 
-        tk.Label(
-            content,
-            text="Check and apply setup updates",
-            font=("DejaVu Sans", 23, "bold"),
-            fg=IVORY,
-            bg=BG_CARD,
-        ).pack(anchor="w")
-        tk.Label(
-            content,
-            text="Check a channel before applying. Apply uses sudo and requests credentials when needed; it runs the full setup installer, not a package-only update. It can modify system packages, configuration, applications, and the TV user's home; there is no general rollback.",
-            font=("DejaVu Sans", 14),
-            fg=STONE,
-            bg=BG_CARD,
-            wraplength=1000,
-            justify="left",
-        ).pack(anchor="w", pady=(6, 20))
-
-        self.add_option_row(
-            content,
-            "stable",
-            "Stable releases",
-            "Check the latest stable release.",
-        )
-        self.add_option_row(
-            content,
-            "pre-release",
-            "Pre-releases",
-            "Include prereleases, including the nightly channel when available.",
-        )
-        self.add_option_row(
-            content,
-            "check",
-            "Check selected channel",
-            "Run a read-only check using the installed canonical setup script.",
-        )
-        self.add_option_row(
-            content,
-            "apply",
-            "Apply checked update",
-            f"Requires sudo authorization; a password dialog appears if sudo needs credentials. The TV account {self.session_user or '(unavailable)'} is preserved; existing TTY1 autostart settings are left unchanged.",
-        )
-
-        self.result_label = tk.Label(
-            content,
-            text="Select a channel and check it before applying. Applying cannot be canceled once provisioning starts.",
-            font=("DejaVu Sans", 15),
-            fg=STONE,
-            bg=BG_ELEVATED,
-            padx=22,
-            pady=18,
-            anchor="w",
-            justify="left",
-            wraplength=1000,
-        )
-        self.result_label.pack(fill="x", pady=(18, 0))
-
-        tk.Label(
-            self,
-            text="↑ / ↓ Navigate   •   ← Stable   •   → Pre-release   •   OK Select / Check / Apply   •   Back / Esc Close",
-            font=("DejaVu Sans", 12, "bold"),
-            fg=STONE,
-            bg=BG_CANVAS,
-        ).pack(fill="x", padx=56, pady=(4, 24))
-
-        self.refresh_rows()
-        self.focus_force()
-
-    def add_option_row(self, parent, key, title, description):
-        row = tk.Frame(
-            parent,
-            bg=BG_CARD,
-            padx=20,
-            pady=13,
-            highlightthickness=2,
-            highlightbackground=BORDER_SUB,
-        )
-        row.pack(fill="x", pady=6)
-        marker = tk.Label(
-            row,
-            text="●",
-            font=("DejaVu Sans", 18, "bold"),
-            fg=STONE,
-            bg=BG_CARD,
-            width=2,
-        )
-        marker.pack(side="left", padx=(0, 12))
-        text_block = tk.Frame(row, bg=BG_CARD)
-        text_block.pack(side="left", fill="x", expand=True)
-        title_label = tk.Label(
-            text_block,
-            text=title,
-            font=("DejaVu Sans", 17, "bold"),
-            fg=IVORY,
-            bg=BG_CARD,
-        )
-        title_label.pack(anchor="w")
-        description_label = tk.Label(
-            text_block,
-            text=description,
-            font=("DejaVu Sans", 12),
-            fg=STONE,
-            bg=BG_CARD,
-        )
-        description_label.pack(anchor="w", pady=(2, 0))
-        self.option_rows.append((key, row, marker, text_block, title_label, description_label))
-
-    def refresh_rows(self):
-        for index, (key, row, marker, text_block, title_label, description_label) in enumerate(self.option_rows):
-            selected = key == self.selected_channel
-            focused = index == self.focus_index
-            background = BG_FOCUS if selected else (BG_ELEVATED if key in ("check", "apply") else BG_CARD)
-            border = AMBER if focused else BORDER_SUB
-            row.configure(bg=background, highlightbackground=border)
-            marker.configure(bg=background, fg=AMBER if selected or key == "apply" and self.can_apply_update() else STONE)
-            text_block.configure(bg=background)
-            title_color = AMBER if focused and key in ("check", "apply") else IVORY
-            if key == "apply" and not self.can_apply_update():
-                title_color = STONE
-            title_label.configure(bg=background, fg=title_color)
-            description_label.configure(bg=background)
-
-    def move_focus_up(self, _event=None):
-        if self.checking or self.applying:
-            return "break"
-        self.focus_index = (self.focus_index - 1) % len(self.option_rows)
-        self.refresh_rows()
-        return "break"
-
-    def move_focus_down(self, _event=None):
-        if self.checking or self.applying:
-            return "break"
-        self.focus_index = (self.focus_index + 1) % len(self.option_rows)
-        self.refresh_rows()
-        return "break"
-
-    def select_stable(self, _event=None):
-        if self.checking or self.applying:
-            return "break"
-        self.selected_channel = "stable"
-        self.focus_index = 0
-        self.refresh_rows()
-        return "break"
-
-    def select_prerelease(self, _event=None):
-        if self.checking or self.applying:
-            return "break"
-        self.selected_channel = "pre-release"
-        self.focus_index = 1
-        self.refresh_rows()
+    def move_focus(self, delta):
+        if not (self.check_task or self.applying or self.closing):
+            self.focus_index = (self.focus_index + delta) % len(self.rows)
+            self.render()
         return "break"
 
     def activate(self, _event=None):
-        if self.checking or self.applying:
+        if self.check_task or self.applying or self.closing:
             return "break"
-        key = self.option_rows[self.focus_index][0]
-        if key == "check":
-            self.start_check()
-        elif key == "apply":
+        action = self.rows[self.focus_index][0]
+        if action in CHANNELS:
+            self.start_check(action)
+        elif action == "confirm":
             self.confirm_apply()
-        else:
-            self.selected_channel = key
-            self.refresh_rows()
+        elif action == "install":
+            self.start_apply()
+        elif action in ("cancel", "close"):
+            self.close()
         return "break"
 
     def can_apply_update(self):
-        return bool(
-            self.session_user
-            and self.last_check_success
-            and self.last_check_channel == self.selected_channel
-        )
+        return bool(self.session_user and self.result and self.result.release)
 
-    def start_check(self):
-        if self.checking or self.applying:
+    def start_check(self, channel):
+        if self.check_task or self.applying or self.closing:
             return
-        channel = self.selected_channel
-        self.last_check_success = False
-        self.last_check_channel = None
-        self.checking = True
-        self.status_badge.set_badge("CHECKING", fg=AMBER, bg=BG_CARD, border=AMBER)
-        self.result_label.configure(
-            text=f"Checking {CHANNEL_TITLES[channel].lower()}… This can take up to {CHECK_TIMEOUT} seconds.",
-            fg=STONE,
-        )
+        self.channel = channel
+        self.result = None
+        self.focus_index = 0
+        self.heading = f"Checking {CHANNELS[channel][0]}…"
+        self.detail = f"Looking up the release and its installer checksum. This can take up to {CHECK_TIMEOUT} seconds."
         task = UpdateCheckTask(channel)
         self.check_task = task
-        worker = threading.Thread(
-            target=self.check_worker, args=(channel, task), daemon=True
+        self.check_thread = threading.Thread(
+            target=self.check_worker, args=(task,), daemon=True
         )
-        self.check_thread = worker
-        worker.start()
-        self.refresh_rows()
+        self.check_thread.start()
+        self.render()
         self.after(100, self.poll_result)
 
-    def check_worker(self, channel, task):
+    def check_worker(self, task):
+        result = None
         try:
             success, message = task.run()
+            if success:
+                result = parse_check(message)
         except Exception as error:
-            success, message = False, f"The update check failed: {error}"
-        self.result_queue.put((channel, success, message))
+            message = str(error)
+        self.result_queue.put((result, message))
 
     def poll_result(self):
         if self.closing:
             return
         try:
-            channel, success, message = self.result_queue.get_nowait()
+            result, message = self.result_queue.get_nowait()
         except queue.Empty:
             self.after(100, self.poll_result)
             return
-        self.checking = False
         self.check_task = None
         self.check_thread = None
-        self.show_result(channel, success, message)
-        self.refresh_rows()
+        self.show_result(result, message)
 
-    def show_result(self, channel, success, message):
-        self.last_check_channel = channel
-        self.last_check_success = success
-        channel_title = CHANNEL_TITLES[channel]
-        labelled_message = f"{channel_title} check:\n{message}"
-        if success:
-            badge = f"{channel.upper()} CHECK COMPLETE"
-            self.status_badge.set_badge(badge, fg=MINT, bg=BG_CARD, border=BORDER_SUB)
-            self.result_label.configure(text=labelled_message, fg=MINT)
+    def show_result(self, result, message):
+        title = CHANNELS[self.channel][0]
+        self.result = result
+        self.focus_index = list(CHANNELS).index(self.channel)
+        if result is None:
+            self.heading = f"{title} check failed"
+            self.detail = message.removeprefix("[ERR]").strip()[-230:]
         else:
-            badge = f"{channel.upper()} CHECK FAILED"
-            self.status_badge.set_badge(badge, fg=CORAL, bg=BG_CARD, border=CORAL)
-            self.result_label.configure(text=labelled_message, fg=CORAL)
+            self.installed = result.installed
+            if result.status == "unavailable":
+                self.heading = f"No {title.lower()} release available"
+                self.detail = (
+                    "No stable release is published. You can explicitly check Pre-release or Nightly instead."
+                    if self.channel == "stable" else "Choose another channel or check again later."
+                )
+            elif result.status == "current":
+                self.heading = "Already up to date"
+                self.detail = f"This TV already has the {title.lower()} version. No update is needed."
+            else:
+                self.heading = f"{title} update available"
+                self.detail = (
+                    "Review the checked version before applying. An administrator password may be required."
+                    if self.session_user else "Applying requires a valid non-root TV session account."
+                )
+        self.render()
 
     def confirm_apply(self):
-        if not self.session_user:
-            self.result_label.configure(
-                text="Apply is unavailable because this screen is not running as a valid non-root TV session account.",
-                fg=CORAL,
-            )
-            return
-        if not self.can_apply_update():
-            self.result_label.configure(
-                text="Run a successful check for the selected channel before applying.",
-                fg=CORAL,
-            )
-            return
-        from tkinter import messagebox
-
-        confirmed = messagebox.askyesno(
-            "Apply full setup update?",
-            f"This downloads and runs the full root provisioning installer. It can change system packages, configuration, applications, and files in the home directory of {self.session_user}. There is no general rollback, and provisioning cannot be safely canceled mid-run.\n\nThe TV account '{self.session_user}' will be used and existing TTY1 autostart settings will be left unchanged. The release will be checked again before download.\n\nContinue?",
-            icon="warning",
-            default=messagebox.NO,
-            parent=self,
-        )
-        if confirmed:
-            self.start_apply()
+        if self.can_apply_update():
+            self.confirming = True
+            self.focus_index = 0
+            self.render()
 
     def start_apply(self):
-        if self.applying or not self.can_apply_update():
+        if self.applying or not self.confirming or not self.can_apply_update():
             return
-        channel = self.selected_channel
+        self.confirming = False
         self.applying = True
-        self.status_badge.set_badge("APPLYING", fg=AMBER, bg=BG_CARD, border=AMBER)
-        self.result_label.configure(
-            text=f"Applying {CHANNEL_TITLES[channel].lower()}… Authenticate if prompted. Keep the device powered on; this operation cannot be canceled.",
-            fg=AMBER,
+        self.focus_index = 0
+        self.heading = "Authorizing update…"
+        self.detail = "Enter your administrator password if prompted. You can cancel from the password dialog."
+        self.render()
+        task = UpdateApplyTask(
+            self.channel, self.session_user, self.result.release, self.apply_queue
         )
-        self.refresh_rows()
-        task = UpdateApplyTask(channel, self.session_user, self.apply_queue)
-        worker = threading.Thread(
-            target=self.apply_worker, args=(task,), daemon=True
-        )
-        self.apply_thread = worker
-        worker.start()
+        threading.Thread(target=self.apply_worker, args=(task,), daemon=True).start()
         self.after(100, self.poll_apply)
 
     def apply_worker(self, task):
@@ -877,31 +823,31 @@ class UpdateScreen(tk.Tk):
                 newest_output = item[1]
             else:
                 completed = item[1:]
-        if newest_output:
-            self.result_label.configure(
-                text=f"Applying {CHANNEL_TITLES[self.selected_channel].lower()}…\n{newest_output[-240:]}",
-                fg=AMBER,
-            )
         if completed is not None:
             success, message = completed
             self.applying = False
-            self.apply_thread = None
-            if success:
-                self.status_badge.set_badge("UPDATE COMPLETE", fg=MINT, bg=BG_CARD, border=BORDER_SUB)
-                self.result_label.configure(text=message, fg=MINT)
-            else:
-                self.status_badge.set_badge("UPDATE FAILED", fg=CORAL, bg=BG_CARD, border=CORAL)
-                self.result_label.configure(text=message, fg=CORAL)
-            self.refresh_rows()
+            self.result = None
+            self.installed = installed_version()
+            self.focus_index = len(CHANNELS) if success else list(CHANNELS).index(self.channel)
+            self.heading = "Update complete" if success else "Update did not complete"
+            self.detail = message
+            self.render()
             return
+        if newest_output:
+            self.heading = "Applying update…"
+            self.detail = newest_output[:200]
+            self.render()
         self.after(100, self.poll_apply)
 
-    def close(self):
+    def close(self, _event=None):
         if self.applying:
-            self.result_label.configure(
-                text="The full setup update is still running. It cannot be safely canceled; wait for completion before leaving this screen.",
-                fg=AMBER,
-            )
+            self.detail = "Wait for the update to finish before leaving this screen."
+            self.render()
+            return "break"
+        if self.confirming:
+            self.confirming = False
+            self.focus_index = len(CHANNELS)
+            self.render()
             return "break"
         if not self.closing:
             self.closing = True

@@ -10,14 +10,41 @@ if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
     eval "$(dbus-launch --sh-syntax)"
 fi
 
+receiver_config="${XDG_CONFIG_HOME:-$HOME/.config}/wireplumber/wireplumber.conf.d/90-tv-receiver.conf"
+bluetooth_receiver=false
+if [[ -x /usr/bin/bluealsa-aplay ]] && systemctl is-enabled --quiet bluealsa.service; then
+    if mkdir -p "$(dirname "$receiver_config")" &&
+        printf '%s\n' 'wireplumber.profiles = { main = { monitor.bluez = disabled } }' > "$receiver_config"; then
+        bluetooth_receiver=true
+    fi
+else
+    rm -f -- "$receiver_config"
+fi
 pipewire &
 sleep 0.5
 wireplumber &
 sleep 0.5
 pipewire-pulse &
 sleep 0.5
-pactl set-sink-mute @DEFAULT_SINK@ 0 2>/dev/null || true
-pactl set-sink-volume @DEFAULT_SINK@ 100% 2>/dev/null || true
+python3 /usr/local/lib/tv_audio.py &
+if "$bluetooth_receiver"; then
+    (
+        exec 9>"$XDG_RUNTIME_DIR/tv-bluealsa-playback.lock" || exit 1
+        flock -n 9 || exit 0
+        playback_pid=
+        trap 'if [[ -n "$playback_pid" ]]; then kill "$playback_pid" 2>/dev/null; wait "$playback_pid"; fi; exit 0' HUP TERM INT
+        export PULSE_PROP="application.name='Bluetooth Audio'"
+        while true; do
+            if pactl info >/dev/null 2>&1 && systemctl is-active --quiet bluealsa.service; then
+                /usr/bin/bluealsa-aplay -S -D pulse --single-audio --volume=software &
+                playback_pid=$!
+                wait "$playback_pid"
+                playback_pid=
+            fi
+            sleep 4
+        done
+    ) &
+fi
 
 HDMI_OUT=$(xrandr | awk '/ connected/{print $1; exit}')
 if [[ -n "$HDMI_OUT" ]]; then

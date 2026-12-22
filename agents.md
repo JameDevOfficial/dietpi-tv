@@ -1,70 +1,53 @@
 # Agent and contributor guidance
 
-Read [`readme.md`](readme.md) and [`design.md`](design.md) before changing or
-running the installer. Provisioning phases live in `modules/`; `installer.sh`
-sources them for checkout-based installs, and `build-installer.sh` generates
-the standalone release bundle at `dist/install.sh`. Generated bundles are not
-tracked in the source tree. Many modules still contain embedded generated
-scripts and configuration files.
+Read [`readme.md`](readme.md), [`design.md`](design.md), and [`TODO.md`](TODO.md).
+Make focused changes and preserve existing local edits. Record unfinished
+hardware checks separately from implementation or host-side test results.
 
-## Safe workflow
+## Editing generated files
 
-- Do not run the installer with root privileges on a normal development,
-  personal, or production machine. Use a disposable or recoverable DietPi
-  device for integration testing.
-- `--non-interactive` performs the full installation; it is not a dry run.
-  `--diagnose` writes local system information that may be sensitive.
-- Preserve user changes and avoid committing credentials, Wi-Fi passwords,
-  diagnostic reports, or machine-specific configuration.
-- Stable releases are triggered by pushing a `v...` Git tag after committing
-  source changes. A suffix such as `-rc1` publishes a GitHub prerelease. The
-  rolling `nightly` prerelease is updated by `.github/workflows/nightly.yml` on
-  pushes to `master`, daily, and by manual dispatch; device prerelease updates
-  require the explicit `--pre-release` flag or the dedicated `--update-nightly`
-  command.
-- Make focused changes and inspect each heredoc boundary before editing.
-  Quoting and delimiter changes affect which interpreter consumes the code.
-- Search for consumers of generated paths before changing a script name or
-  output location. The common Tk module is generated as
-  `/usr/local/lib/tv_ui.py`.
+- `installer.sh` sources the ordered `modules/` phases. Edit source modules;
+  `build-installer.sh` regenerates the ignored `dist/install.sh`.
+- Check heredoc quoting and where generated payloads execute. Preserve module
+  order, generated paths, and compatibility with earlier installs. Search
+  consumers before moving an entry point.
+- `tv_surface.Deck` handles shared TV layouts; callers own D-pad actions and
+  Back behavior. `tv_ui.py` still supplies the Nanoleaf studio. Keep focus
+  visible and check controls with the remote at viewing distance.
+- Audio, app launching, and Bluetooth playback run in the TV session. LiMusic
+  builds as the non-root TV account. Keep reviewed system install operations
+  and the update entry point fixed, explicitly confirmed, and authenticated
+  through existing sudo authorization.
+- Keep DietPi Ethernet hotplug changes scoped to `ifup@eth0`. Preserve saved
+  Wi-Fi country and credentials where possible and keep diagnostic data and
+  secrets out of the repository.
 
-## Validation
+## Verify safely
 
-1. Run `bash -n installer.sh` and `bash -n build-installer.sh` after Bash
-   changes. These are syntax-only.
-2. Build the standalone bundle with `./build-installer.sh` (default output:
-   ignored `dist/install.sh`; an alternate path can be passed explicitly).
-   The builder derives its version from the nearest Git tag; the release
-   workflow passes the pushed tag's version explicitly. Run
-   `bash -n dist/install.sh` to validate the generated bundle.
-3. Run `python3 -m unittest discover -s tests -v` to compile and test the
-   Nanoleaf, overlay telemetry, updater-screen/askpass heredocs, and update CLI
-   argument forwarding. Synthetic
-   Nanoleaf frame tests require NumPy; Bash syntax validation alone does not
-   validate embedded Python.
-4. Validate generated systemd, XML, INI, udev, and sudoers data with native
-   tools where available. Use `visudo -cf` for sudoers in an isolated test.
-5. Test end-to-end changes only on a disposable, recoverable DietPi/Raspberry
-   Pi device. Record system changes and recovery steps.
-6. Update the README and design document when requirements, defaults,
-   generated outputs, behavior, or system effects change.
-7. Report which checks were run and their results. Do not infer runtime
-   success from a syntax check.
+Never run provisioning as root on a development or production workstation.
+Use a recoverable DietPi device for integration testing. `--non-interactive`
+runs full provisioning; `--diagnose` dumps potentially sensitive local data.
 
-## Implementation notes
+```sh
+bash -n installer.sh
+bash -n build-installer.sh
+for module in modules/*.sh; do bash -n "$module" || exit; done
+./build-installer.sh
+bash -n dist/install.sh
+python3 -m unittest discover -s tests -v
+```
 
-- The script targets Debian/DietPi, systemd, ARM64 releases, X11, `wlan0`,
-  and Raspberry Pi media hardware. These assumptions should remain explicit.
-- The Wi-Fi country is currently `AT`; make it configurable if changing
-  networking behavior.
-- The installer writes into `/etc`, `/usr/local`, and the selected user's
-  home. Many files are overwritten, and there is no general rollback.
-- The Nanoleaf udev rule, Xwrapper policy, Flatpak device access, and sudoers
-  allow-list have security implications. Keep permissions narrow and validate
-  generated sudoers before installation.
-- Remote artifacts and the root-level `mss` pip install are not pinned by a
-  checksum in the script. Preserve provenance and verify downloads when
-  changing dependency installation.
-- Keep application launching in the generated launch wrappers, not in the
-  installer orchestration. The installer should return to its caller after
-  setup completes.
+Synthetic Nanoleaf tests require NumPy. Check generated Python with its
+interpreter and generated systemd, INI, udev and sudoers files with relevant
+native tooling where available (e.g. `visudo -cf` in an isolated test). Report
+the commands and results; syntax and synthetic tests cannot confirm CEC,
+pairing, audio routing, or network fallback on actual hardware.
+
+## Release workflow
+
+Pushing a `v...` tag publishes a stable release, or a prerelease if the tag has a
+suffix such as `-rc1`. The nightly workflow maintains the rolling `nightly`
+prerelease on pushes to `master`, daily, and on demand. Stable checks do not
+silently pick prereleases; prerelease users explicitly opt in, and their
+channel prefers nightly. Update the user and design docs when generated
+outputs, defaults, upgrade paths, or system effects change.

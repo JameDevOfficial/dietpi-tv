@@ -1,14 +1,56 @@
-# New Features and fixes for later versions
+# Open work and history
 
-- [x] Keep Jellyfin server settings in the Jellyfin Desktop profile instead of installer config.
-- [x] Add a remote-friendly app store where users select supported apps and explicitly install them; app installs use fixed admin operations and do not add passwordless sudo.
-- [x] Add optional LiMusic Desktop to the app store through the unofficial community-maintained ARM64 Snap; the Android app can control the Pi player, but this is not generic phone-audio casting and the sync relay is not an audio server.
-- [ ] Validate Snap installation, strict AppArmor confinement, Android linking, and LiMusic playback on supported DietPi images. This does not imply an upstream Linux ARM64 Native beta is available.
-- [x] Add optional generic phone-audio streaming through Bluetooth A2DP using BlueZ and PipeWire, with an explicit Bluetooth Manager pairing step rather than permanent discoverability; guide users to restart the TV session after installing the plugin.
-- [ ] Validate phone pairing, A2DP audio routing to the TV output, reconnect behavior, and latency on supported DietPi Raspberry Pi hardware.
-- [x] Add an in-app remote overlay for volume, LEDs, supported bass controls, zoom, keyboard, app hide, and app restart.
-- [x] Make the remote Back key return from Flex Launcher submenus.
-- [x] Detect letterboxed video and adapt Nanoleaf brightness for unused screen regions (optional per-region LED suppression; disabled by default).
-- [x] Add sudo-authorized in-app apply for stable/pre-release setup updates; it runs full provisioning and adds no passwordless sudo rule.
-- [ ] Refactor the custom made ui to look more modern. Like a complete Modern UI with transparency effects and more rounded borders. and maybe gradients. Abandon the current design completely. Do some research before that. Maybe like apple tv. Also redo the flex ui if possible. especially the overlay ui.
-- [x] Add read-only CPU, RAM, and SoC-temperature stats to the overlay.
+## Hardware validation still required
+
+- [ ] On supported ARM64 DietPi images, build the pinned LiMusic Native beta.3
+  and its login companion from source as the TV user. Verify login, Android
+  linking, and playback.
+- [ ] Verify phone pairing and expiry of the 90-second pairing window, A2DP
+  routing and reconnect, and latency on target Raspberry Pi hardware.
+- [ ] Verify CEC focus, Back, and the Green side panel at TV viewing distance.
+  Verify software bass/treble on stereo output, output switching, and gain
+  persistence across session restarts.
+- [ ] Verify wallpaper preview, confirmation, and launcher reload on settings
+  exit; check launcher clock against the OS time and timezone.
+- [ ] Boot DietPi with and without an Ethernet cable; verify login starts
+  without waiting for DHCP and the preferred route changes correctly when
+  Ethernet becomes available or loses carrier.
+- [ ] Verify opt-in VLC playback and the confirmed Apps and Updates flows
+  through the TV account on a recoverable device.
+
+## Completed
+
+- [x] Split provisioning into modules, keep upgrades compatible with older
+  installations, and publish versioned standalone GitHub release assets.
+- [x] Provide a curated, remote-friendly app catalog with explicit confirmation
+  and fixed administrator operations; do not grant passwordless install access.
+- [x] Offer optional LiMusic Desktop using a pinned native ARM64 source build.
+- [x] Offer optional phone audio via BlueZ and BlueALSA into PipeWire, with
+  built-in timed pairing.
+- [x] Provide remote overlay controls for volume, persistent software tone,
+  Nanoleaf, zoom, keyboard, and app hide/restart, plus read-only system stats.
+- [x] Refresh the D-pad screens, Green side panel, and unbranded Flex home.
+  Redesign icons while retaining focus colors; use the OS clock.
+- [x] Add a solid wallpaper picker with preview, confirmation, and launcher
+  reload on settings exit.
+- [x] Make Back return from Flex Launcher submenus.
+- [x] Provide sudo-authorized in-app setup updates with explicit confirmation
+  and separate opt-in Pre-release and Nightly channel selection.
+
+## Historical notes
+
+- The earliest Fladder notes recorded fullscreen, pause/resume, and Home-key
+  resume-position concerns. This records previous observations, with no new
+  Fladder work or validation implied.
+- The original LiMusic request pointed to Native beta.2. The interim unofficial
+  ARM64 Snap required strict AppArmor confinement; its DietPi installation and
+  playback verification was never closed. The active ARM64 path is the native
+  source build.
+- Early generic Bluetooth reception used a separate Bluetooth Manager and
+  PipeWire Bluetooth integration.
+- Optional Nanoleaf letterbox suppression was implemented and remains off by
+  default. SponsorBlock support was implemented for eligible VacuumTube
+  profiles while preserving saved settings.
+- The visual redesign request emphasized the Flex theme and especially the
+  overlay, with remote-first guidance and rounded/layered visuals as design
+  references. See [`design.md`](design.md).

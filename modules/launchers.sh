@@ -157,24 +157,20 @@ cat > /usr/local/bin/launch-bluetooth-audio << 'EOF'
 #!/usr/bin/env bash
 export DISPLAY="${DISPLAY:-:0}"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-/usr/bin/blueman-applet >/dev/null 2>&1 &
-(
-    for _attempt in {1..40}; do
-        window=$(xdotool search --onlyvisible --name '.*[Bb]luetooth.*' 2>/dev/null | tail -n 1 || true)
-        if [[ -n "$window" ]] && wmctrl -ir "$window" -b add,fullscreen; then
-            exit 0
-        fi
-        sleep 0.25
-    done
-) &
-sleep 1
-exec /usr/bin/blueman-manager "$@"
+exec 9>"$XDG_RUNTIME_DIR/tv-bluetooth-pairing.lock" || exit 1
+flock -n 9 || exit 0
+exec /usr/local/bin/tv-bluetooth
 EOF
 
 cat > /usr/local/bin/launch-limusic << 'EOF'
 #!/usr/bin/env bash
 export DISPLAY="${DISPLAY:-:0}"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+player="$HOME/.local/lib/tv-limusic/limusic-native"
+if [[ ! -x "$player" ]]; then
+    printf 'LiMusic is not installed. Open Options → Apps to build it.\n' >&2
+    exit 127
+fi
 APP_STATE="${XDG_RUNTIME_DIR}/tv-current-app"
 APP_STATE_VALUE="limusic|$$"
 printf '%s\n' "$APP_STATE_VALUE" > "$APP_STATE"
@@ -182,16 +178,55 @@ cleanup() {
     [[ -r "$APP_STATE" && "$(<"$APP_STATE")" == "$APP_STATE_VALUE" ]] && rm -f "$APP_STATE"
 }
 trap cleanup EXIT
+"$player" "$@" &
+player_pid=$!
 (
     for _attempt in {1..80}; do
-        window=$(xdotool search --onlyvisible --name '.*[Ll]i[Mm]usic.*' 2>/dev/null | tail -n 1 || true)
+        kill -0 "$player_pid" 2>/dev/null || exit 0
+        window=$(xdotool search --onlyvisible --all --pid "$player_pid" --name '[Ll]i[Mm]usic' 2>/dev/null | tail -n 1 || true)
         if [[ -n "$window" ]] && wmctrl -ir "$window" -b add,fullscreen; then
             exit 0
         fi
         sleep 0.25
     done
 ) &
-/usr/bin/snap run limusic "$@"
+wait "$player_pid"
 EOF
+
+cat > /usr/local/bin/launch-vlc << 'EOF'
+#!/usr/bin/env bash
+export DISPLAY="${DISPLAY:-:0}"
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+if [[ ! -x /usr/bin/vlc ]]; then
+    printf 'VLC is not installed. Open Options → Apps to install it.\n' >&2
+    exit 127
+fi
+APP_STATE="${XDG_RUNTIME_DIR}/tv-current-app"
+APP_STATE_VALUE="vlc|$$"
+printf '%s\n' "$APP_STATE_VALUE" > "$APP_STATE"
+cleanup() {
+    [[ -r "$APP_STATE" && "$(<"$APP_STATE")" == "$APP_STATE_VALUE" ]] && rm -f "$APP_STATE"
+}
+trap cleanup EXIT
+/usr/bin/vlc --intf qt --no-one-instance --no-qt-privacy-ask \
+    --no-metadata-network-access --fullscreen -- "$@" &
+player_pid=$!
+if (( $# == 0 )); then
+    (
+        # Open the native local-file picker when VLC receives focus.
+        for _attempt in {1..80}; do
+            kill -0 "$player_pid" 2>/dev/null || exit 0
+            window=$(xdotool getactivewindow 2>/dev/null)
+            if [[ -n "$window" && $(xdotool getwindowpid "$window" 2>/dev/null) == "$player_pid" ]]; then
+                xdotool key --clearmodifiers ctrl+o
+                exit 0
+            fi
+            sleep 0.25
+        done
+    ) &
+fi
+wait "$player_pid"
+EOF
+
 rm -f /usr/local/bin/launch-jellyfin /usr/local/bin/launch-kodi /usr/local/bin/launch-jellyfin-vue /usr/local/bin/launch-jellium
-chmod +x /usr/local/bin/launch-fladder /usr/local/bin/launch-youtube /usr/local/bin/launch-limusic /usr/local/bin/launch-bluetooth-audio
+chmod +x /usr/local/bin/launch-fladder /usr/local/bin/launch-youtube /usr/local/bin/launch-limusic /usr/local/bin/launch-bluetooth-audio /usr/local/bin/launch-vlc

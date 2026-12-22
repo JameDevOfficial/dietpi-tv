@@ -8,140 +8,230 @@ fi
 
 if [[ ! -f /etc/wpa_supplicant/wpa_supplicant.conf ]]; then
     mkdir -p /etc/wpa_supplicant
-    cat > /etc/wpa_supplicant/wpa_supplicant.conf << 'EOF'
+    (umask 077; cat > /etc/wpa_supplicant/wpa_supplicant.conf << 'EOF'
 ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=netdev
 update_config=1
 country=AT
 EOF
-    chmod 600 /etc/wpa_supplicant/wpa_supplicant.conf
+    )
 fi
 
-cat > /usr/local/sbin/tv-wifi-apply << 'EOF'
-#!/usr/bin/env bash
-set -uo pipefail
-
-ACTION="${1:-}"
-SSID="${2:-}"
-PSK="${3:-}"
-WPA_CONF="/etc/wpa_supplicant/wpa_supplicant.conf"
-
-start_wifi() {
-    if [[ ! -f "$WPA_CONF" ]] || ! grep -q "network={" "$WPA_CONF"; then
-        echo "No saved Wi-Fi network configured." >&2
-        return 1
-    fi
-
-    /usr/sbin/rfkill unblock wifi 2>/dev/null || true
-    dhcpcd -k wlan0 >/dev/null 2>&1 || true
-    pkill -f "dhcpcd.*wlan0" 2>/dev/null || true
-    pkill -f "wpa_supplicant.*wlan0" 2>/dev/null || true
-    sleep 0.5
-    rm -f /var/run/wpa_supplicant/wlan0
-
-    /usr/sbin/ip addr flush dev wlan0 2>/dev/null || true
-    /usr/sbin/ip link set wlan0 up
-    /usr/sbin/iw dev wlan0 set power_save off 2>/dev/null || true
-
-    if ! WPA_OUT=$(wpa_supplicant -B -Dnl80211 -i wlan0 -c "$WPA_CONF" 2>&1); then
-        echo "wpa_supplicant error: ${WPA_OUT##*$'\n'}" >&2
-        return 1
-    fi
-
-    local state="UNKNOWN"
-    local connected=false
-    for _ in $(seq 1 30); do
-        state=$(wpa_cli -i wlan0 status 2>/dev/null | awk -F= '/^wpa_state=/{print $2}')
-        if [[ "$state" == "COMPLETED" ]]; then
-            connected=true
-            break
-        fi
-        sleep 0.5
-    done
-
-    if [[ "$connected" != "true" ]]; then
-        echo "Wi-Fi handshake failed (state: ${state:-UNKNOWN}) - check password." >&2
-        return 1
-    fi
-
-    if ! DHCP_OUT=$(dhcpcd -4 -A -w -t 15 wlan0 2>&1); then
-        echo "DHCP error: ${DHCP_OUT##*$'\n'}" >&2
-        return 1
-    fi
-
-    local ip_addr
-    ip_addr=$(/usr/sbin/ip -4 -o addr show wlan0 | awk '{print $4}' | head -n 1)
-    if [[ -n "$ip_addr" ]]; then
-        echo "Connected to Wi-Fi ($ip_addr)"
-        return 0
-    fi
-
-    echo "Connected to Wi-Fi, but DHCP did not assign an IPv4 address." >&2
-    return 1
-}
-
-case "$ACTION" in
-    disconnect)
-        dhcpcd -k wlan0 >/dev/null 2>&1 || true
-        pkill -f "dhcpcd.*wlan0" 2>/dev/null || true
-        pkill -f "wpa_supplicant.*wlan0" 2>/dev/null || true
-        rm -f /var/run/wpa_supplicant/wlan0
-        /usr/sbin/ip addr flush dev wlan0 2>/dev/null || true
-        echo "Wi-Fi disconnected"
-        ;;
-    reconnect)
-        start_wifi
-        ;;
-    connect)
-        if [[ -z "$SSID" ]]; then
-            echo "Usage: tv-wifi-apply connect <SSID> [PSK]" >&2
-            exit 1
-        fi
-        mkdir -p /etc/wpa_supplicant
-        cat > "$WPA_CONF" << 'CONF'
-ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=netdev
-update_config=1
-country=AT
-CONF
-        if [[ -z "$PSK" ]]; then
-            cat >> "$WPA_CONF" << OPENNET
-
-network={
-    ssid="${SSID}"
-    scan_ssid=1
-    key_mgmt=NONE
-}
-OPENNET
-        else
-            wpa_passphrase "$SSID" "$PSK" | grep -v '^[[:space:]]*#psk=' >> "$WPA_CONF"
-        fi
-        chmod 600 "$WPA_CONF"
-        start_wifi
-        ;;
-    *)
-        echo "Usage: tv-wifi-apply connect <SSID> [PSK] | reconnect | disconnect" >&2
-        exit 1
-        ;;
-esac
+# Ignore a stale Ethernet route when the cable is pulled. systemd applies
+# per-interface sysctl settings again when the device appears.
+cat > /etc/sysctl.d/90-tv-eth0-linkdown.conf <<'EOF'
+-net.ipv4.conf.eth0.ignore_routes_with_linkdown = 1
 EOF
+
+# Only change startup semantics for ifupdown's eth0 DHCP hotplug service.
+ifup_eth0_start=$(systemctl show ifup@eth0.service --property=ExecStart --value 2>/dev/null || true)
+if command -v dhclient >/dev/null && command -v ifquery >/dev/null \
+    && [[ "$ifup_eth0_start" == *"ifup --allow=hotplug eth0 ;"* ]] \
+    && [[ "$(systemctl show ifup@eth0.service --property=Type --value 2>/dev/null)" =~ ^(oneshot|exec)$ ]] \
+    && ifquery --list --allow=hotplug 2>/dev/null | grep -Fxq eth0 \
+    && awk '$1 == "iface" && $2 == "eth0" && $3 == "inet" && $4 == "dhcp" { found = 1 }
+            END { exit !found }' /etc/network/interfaces.d/eth0.conf 2>/dev/null; then
+    install -d /etc/systemd/system/ifup@eth0.service.d
+    cat > /etc/systemd/system/ifup@eth0.service.d/tv-nonblocking.conf <<'EOF'
+[Service]
+Type=exec
+EOF
+else
+    rm -f /etc/systemd/system/ifup@eth0.service.d/tv-nonblocking.conf
+fi
+unset ifup_eth0_start
+
+cat > /usr/local/sbin/tv-wifi-apply << 'PYEOF'
+#!/usr/bin/python3
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+
+WPA_CONF = Path("/etc/wpa_supplicant/wpa_supplicant.conf")
+LOCK = Path("/run/tv-wifi-apply.lock")
+IP = "/usr/sbin/ip"
+WPA_CLI = ("/usr/sbin/wpa_cli", "-i", "wlan0")
+
+
+class WifiError(Exception):
+    pass
+
+
+def build_config(payload, previous):
+    try:
+        values = json.loads(payload)
+        if not isinstance(values, list):
+            raise ValueError
+        ssid_hex, password = values
+        if not isinstance(ssid_hex, str) or not re.fullmatch(r"(?:[a-fA-F0-9]{2}){1,32}", ssid_hex):
+            raise ValueError
+        ssid = bytes.fromhex(ssid_hex)
+        password = password.encode("utf-8")
+    except (ValueError, AttributeError, TypeError):
+        raise WifiError("Invalid Wi-Fi credentials.") from None
+
+    country = re.search(rb"(?m)^[ \t]*country[ \t]*=[ \t]*([A-Z]{2}|00)[ \t]*(?:#.*)?$", previous)
+    country = country[1].decode("ascii") if country else "AT"
+    if not password:
+        security = "key_mgmt=NONE"
+    elif re.fullmatch(rb"[0-9A-Fa-f]{64}", password):
+        security = f"psk={password.decode('ascii')}"
+    elif 8 <= len(password) <= 63 and all(32 <= byte <= 126 for byte in password):
+        key = hashlib.pbkdf2_hmac("sha1", password, ssid, 4096, dklen=32).hex()
+        security = f"psk={key}"
+    else:
+        raise WifiError("Enter 8–63 printable ASCII characters or a 64-digit hex key.")
+    return (
+        "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\n"
+        f"update_config=1\ncountry={country}\n\n"
+        f"network={{\n    ssid={ssid.hex()}\n    scan_ssid=1\n    {security}\n}}\n"
+    ).encode("ascii")
+
+
+def save_config(config):
+    with tempfile.NamedTemporaryFile(dir=WPA_CONF.parent, prefix=".tv-wifi-", delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(config)
+            handle.flush()
+            os.fsync(handle.fileno())
+            temporary.replace(WPA_CONF)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def run(*args, timeout=5):
+    try:
+        return subprocess.run(
+            args, stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, errors="replace", timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+
+def supplicant_running():
+    return run(*WPA_CLI, "ping", timeout=1).stdout.strip() == "PONG"
+
+
+def stop_wifi():
+    run("/usr/sbin/dhcpcd", "-4", "-k", "wlan0")
+    run(*WPA_CLI, "terminate")
+    for _ in range(10):
+        if not supplicant_running():
+            break
+        time.sleep(0.1)
+    else:
+        raise WifiError("Could not stop the current Wi-Fi connection.")
+    run(IP, "addr", "flush", "dev", "wlan0")
+
+
+def start_wifi(wait):
+    run("/usr/sbin/rfkill", "unblock", "wifi")
+    if run(IP, "link", "set", "wlan0", "up").returncode:
+        raise WifiError("Could not enable wlan0.")
+    run("/usr/sbin/iw", "dev", "wlan0", "set", "power_save", "off")
+    if run("/usr/sbin/wpa_supplicant", "-B", "-Dnl80211", "-i", "wlan0", "-c", str(WPA_CONF)).returncode:
+        raise WifiError("Could not start Wi-Fi authentication.")
+    if wait:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if "wpa_state=COMPLETED" in run(*WPA_CLI, "status", timeout=1).stdout.splitlines():
+                break
+            time.sleep(0.5)
+        else:
+            raise WifiError("Wi-Fi authentication timed out. Check the passphrase and signal.")
+
+    # Ethernet / dhclient uses metric 0. Leave WLAN available as a fallback.
+    dhcp = ("/usr/sbin/dhcpcd", "-4", "-A", "-m", "3003", "-C", "wpa_supplicant")
+    mode = ("-w", "-t", "15") if wait else ("-b",)
+    if run(*dhcp, *mode, "wlan0", timeout=18 if wait else 5).returncode:
+        raise WifiError("Could not obtain an IPv4 lease on Wi-Fi." if wait else "Could not start Wi-Fi DHCP.")
+    if wait:
+        addresses = run(IP, "-4", "-o", "addr", "show", "dev", "wlan0", "scope", "global").stdout
+        if not addresses.strip():
+            raise WifiError("Could not obtain an IPv4 lease on Wi-Fi.")
+
+
+def main(args):
+    if args not in (["connect"], ["reconnect"], ["boot"], ["disconnect"]):
+        raise WifiError("Usage: tv-wifi-apply connect < credentials.json | reconnect | disconnect")
+    action = args[0]
+    with LOCK.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise WifiError("Wi-Fi is busy. Try again in a moment.") from None
+
+        if action == "disconnect":
+            stop_wifi()
+            print("Wi-Fi disconnected")
+            return
+        previous = WPA_CONF.read_bytes() if WPA_CONF.exists() else None
+        if action == "connect":
+            candidate = build_config(sys.stdin.buffer.read(1025), previous or b"")
+            was_running = supplicant_running()
+            save_config(candidate)
+            try:
+                stop_wifi()
+                start_wifi(wait=True)
+            except WifiError:
+                if previous is None:
+                    WPA_CONF.unlink(missing_ok=True)
+                else:
+                    save_config(previous)
+                try:
+                    stop_wifi()
+                    if was_running and previous:
+                        start_wifi(wait=False)
+                except WifiError:
+                    pass
+                raise
+            print("Connected to Wi-Fi")
+        elif previous and re.search(rb"(?m)^[ \t]*network[ \t]*=[ \t]*\{", previous):
+            stop_wifi()
+            start_wifi(wait=action == "reconnect")
+        elif action == "reconnect":
+            raise WifiError("No saved Wi-Fi network configured.")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main(sys.argv[1:])
+    except WifiError as error:
+        sys.exit(str(error))
+    except OSError:
+        sys.exit("Could not access the Wi-Fi configuration.")
+PYEOF
 chmod 755 /usr/local/sbin/tv-wifi-apply
 
 # Auto-connect saved Wi-Fi on boot
 cat > /etc/systemd/system/tv-wifi-boot.service << 'EOF'
 [Unit]
 Description=Connect saved Wi-Fi network for TV client
-After=network-pre.target systemd-udevd.service
-Wants=network-online.target
+After=network-pre.target sys-subsystem-net-devices-wlan0.device
+BindsTo=sys-subsystem-net-devices-wlan0.device
 
 [Service]
-Type=oneshot
+Type=exec
 RemainAfterExit=yes
-ExecStart=-/usr/local/sbin/tv-wifi-apply reconnect
+ExecStart=/usr/local/sbin/tv-wifi-apply boot
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sys-subsystem-net-devices-wlan0.device
 EOF
+# Migrate the old boot dependency so missing WLAN never delays login.
+rm -f /etc/systemd/system/multi-user.target.wants/tv-wifi-boot.service
 systemctl daemon-reload
-systemctl enable tv-wifi-boot.service 2>/dev/null || true
+systemctl enable tv-wifi-boot.service
 
 # 9a. System Info 10-Foot Screen (/usr/local/bin/tv-sysinfo)
 cat > /usr/local/bin/tv-sysinfo << 'PYEOF'
@@ -152,36 +242,28 @@ import socket
 import subprocess
 import sys
 import tkinter as tk
+from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
-from tv_ui import (
-    AMBER,
-    BG_CANVAS,
-    BG_CARD,
-    BG_ELEVATED,
-    CORAL,
-    IVORY,
-    MINT,
-    PillBadge,
-    RoundedCard,
-    RoundedMeter,
-    STONE,
-)
+from tv_surface import Deck
 
 
 def cmd(args):
     try:
-        return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True).strip()
-    except Exception:
+        return subprocess.check_output(
+            args, stderr=subprocess.DEVNULL, text=True, errors="replace", timeout=2
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
         return ""
 
 
 def get_iface_info(iface):
-    state_path = f"/sys/class/net/{iface}/operstate"
-    if not os.path.exists(state_path):
-        return ("NOT DETECTED", "â€”", "â€”")
-    state = open(state_path).read().strip().upper()
-    mac = open(f"/sys/class/net/{iface}/address").read().strip().upper()
+    interface = Path("/sys/class/net") / iface
+    try:
+        state = (interface / "operstate").read_text().strip().upper()
+        mac = (interface / "address").read_text().strip().upper()
+    except OSError:
+        return ("Not detected", "—", "—")
     out = cmd(["/usr/sbin/ip", "-4", "-o", "addr", "show", iface])
     m = re.search(r"inet\s+([0-9./]+)", out)
     ip = m.group(1) if m else "No IPv4"
@@ -191,7 +273,7 @@ def get_iface_info(iface):
 def get_wifi_details():
     link = cmd(["/usr/sbin/iw", "dev", "wlan0", "link"])
     if not link or "Not connected" in link:
-        return ("Not Connected", "â€”", 0.0)
+        return ("Not connected", "—", None)
     ssid_m = re.search(r"SSID:\s*(.+)", link)
     sig_m = re.search(r"signal:\s*(-?\d+)\s*dBm", link)
     ssid = ssid_m.group(1).strip() if ssid_m else "Connected"
@@ -204,10 +286,10 @@ def get_wifi_details():
 
 def get_cpu_temp():
     try:
-        c = int(open("/sys/class/thermal/thermal_zone0/temp").read().strip()) / 1000.0
-        return f"{c:.1f} Â°C", min(1.0, max(0.0, (c - 30.0) / 55.0))
-    except Exception:
-        return "N/A", 0.0
+        c = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+        return f"{c:.1f} °C"
+    except (OSError, ValueError):
+        return "Unavailable"
 
 
 def get_mem_info():
@@ -234,7 +316,7 @@ def get_disk_info():
 
 
 def get_uptime():
-    sec = float(open("/proc/uptime").read().split()[0])
+    sec = float(Path("/proc/uptime").read_text().split()[0])
     d = int(sec // 86400)
     h = int((sec % 86400) // 3600)
     m = int((sec % 3600) // 60)
@@ -244,7 +326,7 @@ def get_uptime():
 def get_display_res():
     out = cmd(["xrandr"])
     m = re.search(r"(\d+x\d+)\s+\d+\.\d+\*", out)
-    return m.group(1) if m else "1920x1080"
+    return m.group(1) if m else "Unavailable"
 
 
 def get_audio_sink():
@@ -260,118 +342,79 @@ class SysInfoApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("System & Network Telemetry")
-        self.configure(bg=BG_CANVAS)
         self.attributes("-fullscreen", True)
         self.bind("<Escape>", lambda e: self.destroy())
         self.bind("<Return>", lambda e: self.destroy())
+        self.bind("<KP_Enter>", lambda e: self.destroy())
         self.bind("<Alt-F4>", lambda e: self.destroy())
 
-        header = tk.Frame(self, bg=BG_CANVAS)
-        header.pack(fill="x", padx=56, pady=(36, 16))
-
-        left_h = tk.Frame(header, bg=BG_CANVAS)
-        left_h.pack(side="left")
-        tk.Label(left_h, text="HARDWARE & NETWORK TELEMETRY", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
-        tk.Label(left_h, text="System Overview", font=("DejaVu Sans", 30, "bold"), fg=IVORY, bg=BG_CANVAS).pack(anchor="w")
-
-        self.close_badge = PillBadge(header, text="OK / Back: Return", fg=BG_CANVAS, bg=AMBER, border=AMBER)
-        self.close_badge.pack(side="right")
-
-        grid = tk.Frame(self, bg=BG_CANVAS)
-        grid.pack(fill="both", expand=True, padx=56, pady=(4, 36))
-        grid.columnconfigure(0, weight=1, uniform="col")
-        grid.columnconfigure(1, weight=1, uniform="col")
-        grid.rowconfigure(0, weight=1)
-        grid.rowconfigure(1, weight=1)
-
-        self.fields = {}
-        self.meters = {}
-
-        self.build_card(grid, 0, 0, "01  WIRELESS (WLAN0)", [
-            ("wifi_state", "Interface State"),
-            ("wifi_ssid", "Connected SSID"),
-            ("wifi_ip", "IPv4 Address"),
-            ("wifi_sig", "Signal Quality"),
-            ("wifi_mac", "Hardware MAC"),
-        ], meter_key="wifi_meter")
-
-        self.build_card(grid, 0, 1, "02  ETHERNET (ETH0) & ROUTING", [
-            ("eth_state", "Interface State"),
-            ("eth_ip", "IPv4 Address"),
-            ("eth_mac", "Hardware MAC"),
-            ("gw", "Default Gateway"),
-            ("host", "Device Hostname"),
-        ])
-
-        self.build_card(grid, 1, 0, "03  COMPUTE & THERMALS", [
-            ("temp", "SoC Temperature"),
-            ("mem", "Memory Allocation"),
-            ("disk", "NVMe / Root Storage"),
-            ("uptime", "Continuous Uptime"),
-        ], meter_key="mem_meter")
-
-        self.build_card(grid, 1, 1, "04  MEDIA & OUTPUT PIPELINE", [
-            ("kernel", "Linux Kernel"),
-            ("res", "Active Display Mode"),
-            ("audio", "PipeWire Output Sink"),
-            ("nanoleaf", "Nanoleaf USB HID"),
-        ])
-
+        self.deck = Deck(self, "System")
+        self.page = 0
+        self.pages = [
+            ("Wireless (wlan0)", self.wifi_rows),
+            ("Ethernet (eth0)", self.ethernet_rows),
+            ("Compute & storage", self.compute_rows),
+            ("Media & output", self.media_rows),
+        ]
+        self.bind("<Left>", lambda e: self.turn(-1))
+        self.bind("<Right>", lambda e: self.turn(1))
+        self.bind("<Up>", lambda e: self.turn(-1))
+        self.bind("<Down>", lambda e: self.turn(1))
         self.refresh()
 
-    def build_card(self, parent, row, col, title, rows, meter_key=None):
-        card = RoundedCard(parent, radius=24, bg_color=BG_CARD, pad_x=26, pad_y=20)
-        card.grid(row=row, column=col, sticky="nsew", padx=12, pady=12)
-        tk.Label(card.inner, text=title, font=("DejaVu Sans", 14, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w", pady=(0, 12))
+    def wifi_rows(self):
+        state, address, mac = get_iface_info("wlan0")
+        ssid, signal, strength = get_wifi_details()
+        return [
+            ("Interface state", state), ("Connected SSID", ssid),
+            ("IPv4 address", address), ("Signal quality", signal, strength),
+            ("Hardware MAC", mac),
+        ]
 
-        for key, label in rows:
-            line = tk.Frame(card.inner, bg=BG_CARD)
-            line.pack(fill="x", pady=5)
-            tk.Label(line, text=label, font=("DejaVu Sans", 15), fg=STONE, bg=BG_CARD).pack(side="left")
-            val = tk.Label(line, text="...", font=("DejaVu Sans", 15, "bold"), fg=IVORY, bg=BG_CARD)
-            val.pack(side="right")
-            self.fields[key] = val
+    def ethernet_rows(self):
+        state, address, mac = get_iface_info("eth0")
+        return [
+            ("Interface state", state), ("IPv4 address", address),
+            ("Hardware MAC", mac), ("Active gateway", self.gateway),
+            ("Device hostname", socket.gethostname()),
+        ]
 
-        if meter_key:
-            m = RoundedMeter(card.inner, value=0.0, fill_color=AMBER, track_color=BG_ELEVATED, parent_bg=BG_CARD, height=12)
-            m.pack(fill="x", pady=(14, 0))
-            self.meters[meter_key] = m
+    def compute_rows(self):
+        memory, ratio = get_mem_info()
+        disk, usage = get_disk_info()
+        return [
+            ("SoC temperature", get_cpu_temp()), ("Memory used", memory, ratio),
+            ("Root storage", disk, usage), ("Uptime", get_uptime()),
+        ]
+
+    def media_rows(self):
+        usb_ok = bool(cmd(["lsusb", "-d", "37fa:8202"]))
+        return [
+            ("Linux kernel", os.uname().release), ("Display mode", get_display_res()),
+            ("Audio output", get_audio_sink()),
+            ("Nanoleaf USB HID", "Connected (37FA:8202)" if usb_ok else "Not Detected"),
+        ]
+
+    def turn(self, delta):
+        self.page = (self.page + delta) % len(self.pages)
+        title, get_rows = self.pages[self.page]
+        route = cmd(["/usr/sbin/ip", "-4", "route", "get", "1.1.1.1"])
+        interface = re.search(r"\bdev (\S+)", route)
+        gateway = re.search(r"\bvia (\S+)", route)
+        self.gateway = gateway[1] if gateway else "—"
+        active = interface[1] if interface else "Offline"
+        rows = []
+        full_values = []
+        for label, value, *meter in get_rows():
+            if len(value) > 27:
+                full_values.append(f"{label}: {value}")
+                value = value[:26] + "…"
+            rows.append((label, value, *meter))
+        detail = "\n\n".join([f"{self.page + 1} / {len(self.pages)}\nIPv4 route: {active}", *full_values])
+        self.deck.show(rows, -1, title, detail, "← →   Change page      OK or Back   Close")
 
     def refresh(self):
-        eth_state, eth_ip, eth_mac = get_iface_info("eth0")
-        wifi_state, wifi_ip, wifi_mac = get_iface_info("wlan0")
-        ssid, sig, sig_ratio = get_wifi_details()
-        gw_out = cmd(["/usr/sbin/ip", "route", "show", "default"])
-        gw_m = re.search(r"default via ([0-9.]+)", gw_out)
-        temp_txt, _ = get_cpu_temp()
-        mem_txt, mem_ratio = get_mem_info()
-        disk_txt, _ = get_disk_info()
-        usb_ok = bool(cmd(["lsusb", "-d", "37fa:8202"]))
-
-        self.fields["eth_state"].config(text=eth_state, fg=MINT if eth_state == "UP" else STONE)
-        self.fields["eth_ip"].config(text=eth_ip)
-        self.fields["eth_mac"].config(text=eth_mac)
-        self.fields["gw"].config(text=gw_m.group(1) if gw_m else "None")
-        self.fields["host"].config(text=socket.gethostname())
-
-        self.fields["wifi_state"].config(text=wifi_state, fg=MINT if wifi_state == "UP" else CORAL)
-        self.fields["wifi_ssid"].config(text=ssid)
-        self.fields["wifi_ip"].config(text=wifi_ip)
-        self.fields["wifi_sig"].config(text=sig)
-        self.fields["wifi_mac"].config(text=wifi_mac)
-        self.meters["wifi_meter"].set_value(sig_ratio, fill_color=MINT if sig_ratio > 0.3 else AMBER)
-
-        self.fields["temp"].config(text=temp_txt)
-        self.fields["mem"].config(text=mem_txt)
-        self.fields["disk"].config(text=disk_txt)
-        self.fields["uptime"].config(text=get_uptime())
-        self.meters["mem_meter"].set_value(mem_ratio, fill_color=AMBER)
-
-        self.fields["kernel"].config(text=os.uname().release)
-        self.fields["res"].config(text=get_display_res())
-        self.fields["audio"].config(text=get_audio_sink())
-        self.fields["nanoleaf"].config(text="Connected (37FA:8202)" if usb_ok else "Not Detected", fg=MINT if usb_ok else STONE)
-
+        self.turn(0)
         self.after(3000, self.refresh)
 
 
@@ -383,6 +426,8 @@ chmod +x /usr/local/bin/tv-sysinfo
 # 9b. Redesigned 10-Foot Wi-Fi Manager with Rounded On-Screen Keyboard (/usr/local/bin/tv-wifi)
 cat > /usr/local/bin/tv-wifi << 'PYEOF'
 #!/usr/bin/env python3
+import json
+import queue
 import re
 import subprocess
 import sys
@@ -390,29 +435,15 @@ import threading
 import tkinter as tk
 
 sys.path.insert(0, "/usr/local/lib")
-from tv_ui import (
-    AMBER,
-    AMBER_SOFT,
-    BG_CANVAS,
-    BG_CARD,
-    BG_ELEVATED,
-    BG_FOCUS,
-    BORDER_SUB,
-    CORAL,
-    IVORY,
-    MINT,
-    PillBadge,
-    RoundedCard,
-    RoundedMeter,
-    STONE,
-    draw_rounded_rect,
-)
+from tv_surface import ACCENT, DIM, FOCUS, INK, SURFACE, TEXT, Deck
+from tv_ui import draw_rounded_rect
 
 LOWER_ROWS = [
     list("1234567890"),
     list("qwertyuiop"),
     list("asdfghjkl-"),
     ["SHIFT"] + list("zxcvbnm") + ["DEL", "CLEAR"],
+    list("`=[]\\;',./"),
     ["SPACE", "SHOW/HIDE", "CONNECT", "CANCEL"],
 ]
 
@@ -421,139 +452,152 @@ UPPER_ROWS = [
     list("QWERTYUIOP"),
     list("ASDFGHJKL_"),
     ["SHIFT"] + list("ZXCVBNM") + ["DEL", "CLEAR"],
+    list('~+{}|:"<>?'),
     ["SPACE", "SHOW/HIDE", "CONNECT", "CANCEL"],
 ]
 
 
-def run_cmd(args):
+def run_cmd(args, *, payload=None, timeout=3):
     try:
-        return subprocess.check_output(args, stderr=subprocess.STDOUT, text=True)
-    except subprocess.CalledProcessError as e:
-        return e.output or ""
-    except Exception:
-        return ""
+        result = subprocess.run(
+            args, input=payload, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", timeout=timeout,
+        )
+        return result.returncode == 0, result.stdout
+    except subprocess.TimeoutExpired:
+        return False, "The Wi-Fi operation timed out."
+    except OSError:
+        return False, "Could not run the Wi-Fi command."
+
+
+def parse_scan(raw):
+    found = {}
+    strength = -100
+    for line in raw.splitlines():
+        if line.startswith("BSS "):
+            strength = -100
+        signal = re.match(r"\s*signal:\s*(-?\d+)", line)
+        if signal:
+            strength = int(signal[1])
+        network = re.match(r"\s*SSID: (.*)", line)
+        if network:
+            # iw represents non-printable SSID bytes and literal backslashes as \xNN.
+            escaped = network[1].encode("utf-8")
+            ssid = re.sub(rb"\\x([0-9a-fA-F]{2})", lambda match: bytes.fromhex(match[1].decode()), escaped)
+            if 1 <= len(ssid) <= 32:
+                found[ssid] = max(found.get(ssid, strength), strength)
+    return sorted(found.items(), key=lambda item: item[1], reverse=True)
+
+
+def ssid_label(ssid):
+    return "".join(char if char.isprintable() or char == " " else "�"
+                   for char in ssid.decode("utf-8", "replace"))
 
 
 class WifiTVApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Wireless Network Setup")
-        self.configure(bg=BG_CANVAS)
+        self.configure(bg=INK)
         self.attributes("-fullscreen", True)
         self.bind("<Alt-F4>", lambda e: self.destroy())
 
-        self.mode = "list"
+        self.mode = "scanning"
         self.items = []
         self.list_idx = 0
-        self.selected_ssid = ""
+        self.selected_ssid = b""
         self.password = ""
         self.shift = False
         self.show_pw = False
         self.osk_r = 1
         self.osk_c = 0
 
-        top = tk.Frame(self, bg=BG_CANVAS)
-        top.pack(fill="x", padx=56, pady=(34, 12))
-
-        left_h = tk.Frame(top, bg=BG_CANVAS)
-        left_h.pack(side="left")
-        tk.Label(left_h, text="WIRELESS INTERFACE (WLAN0)", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
-        tk.Label(left_h, text="Wi-Fi Networks", font=("DejaVu Sans", 30, "bold"), fg=IVORY, bg=BG_CANVAS).pack(anchor="w")
-
-        self.status_badge = PillBadge(top, text="Checking Wi-Fi...", fg=STONE, bg=BG_CARD)
-        self.status_badge.pack(side="right")
-
-        self.hint_lbl = tk.Label(
-            self, text="Up/Down: Select Network   |   OK: Choose   |   Back: Return",
-            font=("DejaVu Sans", 14), fg=STONE, bg=BG_CANVAS,
-        )
-        self.hint_lbl.pack(anchor="w", padx=56, pady=(0, 14))
-
-        self.body = tk.Frame(self, bg=BG_CANVAS)
-        self.body.pack(fill="both", expand=True, padx=56, pady=(0, 34))
+        self.deck = Deck(self, "Wi-Fi")
+        self.keyboard = tk.Frame(self, bg=INK)
+        self.message = ""
+        self.status = ""
 
         self.bind("<Up>", self.on_up)
         self.bind("<Down>", self.on_down)
         self.bind("<Left>", self.on_left)
         self.bind("<Right>", self.on_right)
         self.bind("<Return>", self.on_enter)
+        self.bind("<KP_Enter>", self.on_enter)
         self.bind("<Escape>", self.on_back)
         self.bind("<Key>", self.on_raw_key)
 
-        self.update_status()
         self.scan_networks()
 
     def update_status(self):
-        link = run_cmd(["/usr/sbin/iw", "dev", "wlan0", "link"])
-        ip_out = run_cmd(["/usr/sbin/ip", "-4", "-o", "addr", "show", "wlan0"])
+        _, link = run_cmd(["/usr/sbin/iw", "dev", "wlan0", "link"])
+        _, ip_out = run_cmd(["/usr/sbin/ip", "-4", "-o", "addr", "show", "wlan0"])
         ip_m = re.search(r"inet\s+([0-9.]+)", ip_out)
         if "Connected to" in link:
             ssid_m = re.search(r"SSID:\s*(.+)", link)
             ssid = ssid_m.group(1).strip() if ssid_m else "Connected"
-            ip_txt = ip_m.group(1) if ip_m else "DHCP..."
-            self.status_badge.set_badge(f"Connected: {ssid} ({ip_txt})", fg=BG_CANVAS, bg=MINT, border=MINT)
+            ip_txt = ip_m.group(1) if ip_m else "Waiting for IPv4"
+            self.status = f"Connected to {ssid}\n{ip_txt}"
         else:
-            self.status_badge.set_badge("Not Connected", fg=STONE, bg=BG_CARD, border=BORDER_SUB)
+            self.status = "Wi-Fi disconnected"
+
+    def run_task(self, work, finished):
+        result = queue.SimpleQueue()
+
+        def poll():
+            try:
+                value = result.get_nowait()
+            except queue.Empty:
+                self.after(80, poll)
+            else:
+                finished(*value)
+
+        threading.Thread(target=lambda: result.put(work()), daemon=True).start()
+        self.after(80, poll)
 
     def scan_networks(self):
-        self.show_message("Scanning 2.4 GHz & 5 GHz Wi-Fi channels...")
+        self.mode = "scanning"
+        self.show_message("Scanning for networks…", "Back   Close")
+
         def worker():
-            run_cmd(["sudo", "/usr/sbin/rfkill", "unblock", "wifi"])
-            run_cmd(["sudo", "/usr/sbin/ip", "link", "set", "wlan0", "up"])
-            raw = run_cmd(["sudo", "/usr/sbin/iw", "dev", "wlan0", "scan"])
-            found = {}
-            cur_sig = -100
-            for line in raw.splitlines():
-                s_m = re.search(r"signal:\s*(-?\d+)", line)
-                if s_m:
-                    cur_sig = int(s_m.group(1))
-                ssid_m = re.search(r"SSID:\s*(.+)", line)
-                if ssid_m:
-                    ssid = ssid_m.group(1).strip()
-                    if ssid and "\\x00" not in ssid:
-                        if ssid not in found or cur_sig > found[ssid]:
-                            found[ssid] = cur_sig
-            sorted_nets = sorted(found.items(), key=lambda x: x[1], reverse=True)
-            self.after(0, lambda: self.render_network_list(sorted_nets))
-        threading.Thread(target=worker, daemon=True).start()
+            run_cmd(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "wifi"])
+            run_cmd(["sudo", "-n", "/usr/sbin/ip", "link", "set", "wlan0", "up"])
+            return run_cmd(["sudo", "-n", "/usr/sbin/iw", "dev", "wlan0", "scan"], timeout=20)
 
-    def show_message(self, text, color=IVORY):
-        for w in self.body.winfo_children():
-            w.destroy()
-        card = RoundedCard(self.body, radius=24, bg_color=BG_CARD, pad_x=36, pad_y=36)
-        card.pack(fill="both", expand=True)
-        tk.Label(card.inner, text=text, font=("DejaVu Sans", 21, "bold"), fg=color, bg=BG_CARD, wraplength=1000).pack(expand=True, pady=120)
+        self.run_task(worker, self.render_network_list)
 
-    def render_network_list(self, sorted_nets):
+    def hide_keyboard(self):
+        self.keyboard.pack_forget()
+        for child in self.keyboard.winfo_children():
+            child.destroy()
+        self.deck.pack(fill="both", expand=True)
+        self.password = ""
+
+    def show_message(self, heading, hint, detail=""):
+        self.hide_keyboard()
+        self.deck.show([("Wireless setup", "")], -1, heading, detail, hint)
+
+    def render_network_list(self, ok, raw):
         self.mode = "list"
-        self.hint_lbl.config(text="Up/Down: Select Network   |   OK: Connect   |   Back: Close")
-        self.items = [("__RESCAN__", "Rescan Available Networks", None)]
-        for ssid, dbm in sorted_nets[:9]:
+        self.update_status()
+        networks = parse_scan(raw) if ok else []
+        self.message = "" if networks else ("No networks found." if ok else "Scan failed. Try scanning again.")
+        self.items = [("rescan", "Rescan networks", None)]
+        for ssid, dbm in networks:
             pct = max(0, min(100, 2 * (dbm + 100)))
-            self.items.append((ssid, ssid, pct))
-        self.items.append(("__DISCONNECT__", "Disconnect Wi-Fi", None))
-        self.items.append(("__CLOSE__", "Close  (Back)", None))
-        if self.list_idx >= len(self.items):
-            self.list_idx = 0
+            self.items.append((ssid, ssid_label(ssid), pct))
+        self.items.append(("disconnect", "Disconnect Wi-Fi", None))
+        self.items.append(("close", "Done", None))
+        self.list_idx = 0
         self.redraw_list()
 
     def redraw_list(self):
-        for w in self.body.winfo_children():
-            w.destroy()
-        for idx, (_, label, pct) in enumerate(self.items):
-            active = (idx == self.list_idx)
-            row_bg = BG_FOCUS if active else BG_CARD
-            row_border = AMBER if active else BORDER_SUB
-            card = RoundedCard(self.body, radius=16, bg_color=row_bg, border_color=row_border, border_width=2 if active else 1, pad_x=24, pad_y=11)
-            card.pack(fill="x", pady=4)
-            tk.Label(card.inner, text=label, font=("DejaVu Sans", 18, "bold" if active else "normal"), fg=AMBER_SOFT if active else IVORY, bg=row_bg).pack(side="left")
-            if pct is not None:
-                box = tk.Frame(card.inner, bg=row_bg)
-                box.pack(side="right")
-                m = RoundedMeter(box, value=pct / 100.0, fill_color=MINT if pct >= 55 else AMBER, track_color=BG_ELEVATED, parent_bg=row_bg, height=12)
-                m.configure(width=130)
-                m.pack(side="left", padx=(0, 12))
-                tk.Label(box, text=f"{pct}%", font=("DejaVu Sans", 15, "bold"), fg=IVORY, bg=row_bg, width=5, anchor="e").pack(side="right")
+        _, selected, signal = self.items[self.list_idx]
+        rows = [(name if len(name) <= 24 else name[:23] + "…",
+                 "" if pct is None else f"{pct}%", None if pct is None else pct / 100)
+                for _, name, pct in self.items]
+        detail = "\n\n".join(filter(None, (self.status, self.message,
+                           "OK opens the password keyboard." if signal is not None else "")))
+        self.deck.show(rows, self.list_idx, selected, detail)
 
     def open_osk(self, ssid):
         self.mode = "osk"
@@ -563,49 +607,44 @@ class WifiTVApp(tk.Tk):
         self.show_pw = False
         self.osk_r = 1
         self.osk_c = 0
-        self.hint_lbl.config(text="Arrows: Move Key   |   OK: Press Key   |   Physical Keyboard Supported   |   Back: Cancel")
+        self.deck.pack_forget()
+        self.keyboard.pack(fill="both", expand=True, padx=44, pady=25)
+        tk.Label(self.keyboard, text=f"Wi-Fi  /  {ssid_label(ssid)}",
+                 font=("DejaVu Sans", -28, "bold"), fg=FOCUS, bg=INK).pack(anchor="w")
+        self.password_label = tk.Label(self.keyboard, bg=INK, fg=TEXT,
+                                       font=("DejaVu Sans", -23), anchor="w")
+        self.password_label.pack(fill="x", pady=(8, 10))
+        self.keys = tk.Canvas(self.keyboard, bg=INK, highlightthickness=0, bd=0)
+        self.keys.pack(fill="both", expand=True)
+        self.keys.bind("<Configure>", self.redraw_osk)
+        tk.Label(self.keyboard, text="Arrows   Move     OK   Press key     Back   Cancel     USB keyboard supported",
+                 font=("DejaVu Sans", -19), fg=DIM, bg=INK).pack(anchor="w", pady=(12, 0))
         self.redraw_osk()
 
-    def redraw_osk(self):
-        for w in self.body.winfo_children():
-            w.destroy()
-
-        info = RoundedCard(self.body, radius=20, bg_color=BG_CARD, border_color=AMBER, border_width=1.5, pad_x=26, pad_y=16)
-        info.pack(fill="x", pady=(0, 16))
-        tk.Label(info.inner, text=f"SSID:  {self.selected_ssid}", font=("DejaVu Sans", 19, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
-
-        disp_pw = self.password if self.show_pw else ("â€¢" * len(self.password))
-        if not disp_pw:
-            disp_pw = "(Empty for open network, or enter WPA2/WPA3 passphrase)"
-        tk.Label(info.inner, text=f"Passphrase:  {disp_pw}", font=("DejaVu Sans", 18, "bold"), fg=IVORY if self.password else STONE, bg=BG_CARD).pack(anchor="w", pady=(8, 0))
-
+    def redraw_osk(self, _event=None):
+        display = self.password if self.show_pw else "•" * len(self.password)
+        if len(display) > 40:
+            display = "…" + display[-40:]
+        self.password_label.config(text=display or "Passphrase  ·  Leave blank for an open network")
         rows = UPPER_ROWS if self.shift else LOWER_ROWS
-        kb_canvas = tk.Canvas(self.body, bg=BG_CANVAS, highlightthickness=0, bd=0)
-        kb_canvas.pack(fill="both", expand=True)
-
-        def render_keys(_=None):
-            kb_canvas.delete("all")
-            w = max(600, kb_canvas.winfo_width())
-            h = max(280, kb_canvas.winfo_height())
-            row_h = (h - (len(rows) - 1) * 10) / float(len(rows))
-            for r_idx, row in enumerate(rows):
-                y1 = r_idx * (row_h + 10)
-                y2 = y1 + row_h
-                key_w = (w - (len(row) - 1) * 10) / float(len(row))
-                for c_idx, key in enumerate(row):
-                    x1 = c_idx * (key_w + 10)
-                    x2 = x1 + key_w
-                    active = (r_idx == self.osk_r and c_idx == self.osk_c)
-                    if active:
-                        fill, outline, fg = AMBER, IVORY, BG_CANVAS
-                    elif key == "CONNECT":
-                        fill, outline, fg = BG_FOCUS, MINT, MINT
-                    else:
-                        fill, outline, fg = BG_CARD, BORDER_SUB, IVORY
-                    draw_rounded_rect(kb_canvas, x1 + 1, y1 + 1, x2 - 1, y2 - 1, r=14, fill=fill, outline=outline, width=2 if active else 1)
-                    kb_canvas.create_text((x1 + x2) / 2.0, (y1 + y2) / 2.0, text=key, fill=fg, font=("DejaVu Sans", 16, "bold"))
-
-        kb_canvas.bind("<Configure>", render_keys)
+        width, height = self.keys.winfo_width(), self.keys.winfo_height()
+        if width < 100 or height < 100:
+            return
+        self.keys.delete("all")
+        gap = 8
+        row_height = (height - gap * (len(rows) - 1)) / len(rows)
+        font_size = max(15, round(height / 30))
+        for r_idx, row in enumerate(rows):
+            top = r_idx * (row_height + gap)
+            key_width = (width - gap * (len(row) - 1)) / len(row)
+            for c_idx, key in enumerate(row):
+                left = c_idx * (key_width + gap)
+                active = (r_idx, c_idx) == (self.osk_r, self.osk_c)
+                fill, foreground = (FOCUS, INK) if active else (SURFACE, ACCENT if key == "CONNECT" else TEXT)
+                draw_rounded_rect(self.keys, left, top, left + key_width, top + row_height,
+                                  r=12, fill=fill)
+                self.keys.create_text(left + key_width / 2, top + row_height / 2,
+                                      text=key, fill=foreground, font=("DejaVu Sans", -font_size, "bold"))
 
     def trigger_osk_key(self, key):
         if key == "SHIFT":
@@ -615,63 +654,62 @@ class WifiTVApp(tk.Tk):
         elif key == "CLEAR":
             self.password = ""
         elif key == "SPACE":
-            self.password += " "
+            self.password = (self.password + " ")[:64]
         elif key == "SHOW/HIDE":
             self.show_pw = not self.show_pw
         elif key == "CANCEL":
-            self.scan_networks()
+            self.return_to_list()
             return
         elif key == "CONNECT":
             self.connect_wifi(self.selected_ssid, self.password)
             return
         else:
-            self.password += key
+            self.password = (self.password + key)[:64]
         self.redraw_osk()
 
     def connect_wifi(self, ssid, psk):
         self.mode = "busy"
-        self.show_message(f"Authenticating '{ssid}' and requesting DHCP lease...", color=AMBER)
-        def worker():
-            out = run_cmd(["sudo", "/usr/local/sbin/tv-wifi-apply", "connect", ssid, psk])
-            self.after(0, lambda: self.finish_connect(out))
-        threading.Thread(target=worker, daemon=True).start()
+        self.show_message("Connecting…", "", ssid_label(ssid))
+        self.run_task(
+            lambda: run_cmd(
+                ["sudo", "-n", "/usr/local/sbin/tv-wifi-apply", "connect"],
+                payload=json.dumps([ssid.hex(), psk]), timeout=90,
+            ),
+            self.finish_operation,
+        )
 
-    def finish_connect(self, out=""):
+    def finish_operation(self, ok, output):
         self.update_status()
-        link = run_cmd(["/usr/sbin/iw", "dev", "wlan0", "link"])
-        if "Connected to" in link:
-            self.mode = "list"
-            self.items = [
-                ("__RESCAN__", "Rescan Available Networks", None),
-                ("__DISCONNECT__", "Disconnect Wi-Fi", None),
-                ("__CLOSE__", "Close  (Back)", None),
-            ]
-            self.list_idx = 2
-            self.redraw_list()
+        if ok:
+            self.message = ""
+            self.list_idx = len(self.items) - 1
+            self.return_to_list()
         else:
-            err_msg = out.strip().splitlines()[-1] if out.strip() else "Connection failed."
-            self.show_message(f"{err_msg}\n\nPress Back to return to network list.", color=CORAL)
             self.mode = "error"
+            message = output.strip().splitlines()[-1] if output.strip() else "Please try again."
+            self.show_message("Wi-Fi operation failed", "OK or Back   Return to networks", message)
+
+    def return_to_list(self):
+        self.hide_keyboard()
+        self.mode = "list"
+        self.redraw_list()
+
+    def move(self, delta):
+        if self.mode == "list":
+            self.list_idx = (self.list_idx + delta) % len(self.items)
+            self.redraw_list()
+        elif self.mode == "osk":
+            rows = UPPER_ROWS if self.shift else LOWER_ROWS
+            current_width = len(rows[self.osk_r])
+            self.osk_r = (self.osk_r + delta) % len(rows)
+            self.osk_c = int((self.osk_c + 0.5) * len(rows[self.osk_r]) / current_width)
+            self.redraw_osk()
 
     def on_up(self, _):
-        if self.mode == "list":
-            self.list_idx = (self.list_idx - 1) % len(self.items)
-            self.redraw_list()
-        elif self.mode == "osk":
-            rows = UPPER_ROWS if self.shift else LOWER_ROWS
-            self.osk_r = (self.osk_r - 1) % len(rows)
-            self.osk_c = min(self.osk_c, len(rows[self.osk_r]) - 1)
-            self.redraw_osk()
+        self.move(-1)
 
     def on_down(self, _):
-        if self.mode == "list":
-            self.list_idx = (self.list_idx + 1) % len(self.items)
-            self.redraw_list()
-        elif self.mode == "osk":
-            rows = UPPER_ROWS if self.shift else LOWER_ROWS
-            self.osk_r = (self.osk_r + 1) % len(rows)
-            self.osk_c = min(self.osk_c, len(rows[self.osk_r]) - 1)
-            self.redraw_osk()
+        self.move(1)
 
     def on_left(self, _):
         if self.mode == "osk":
@@ -688,24 +726,28 @@ class WifiTVApp(tk.Tk):
     def on_enter(self, _):
         if self.mode == "list":
             code, _, _ = self.items[self.list_idx]
-            if code == "__RESCAN__":
+            if code == "rescan":
                 self.scan_networks()
-            elif code == "__DISCONNECT__":
+            elif code == "disconnect":
                 self.mode = "busy"
-                self.show_message("Disconnecting Wi-Fi...")
-                threading.Thread(target=lambda: (run_cmd(["sudo", "/usr/local/sbin/tv-wifi-apply", "disconnect"]), self.after(0, self.finish_connect)), daemon=True).start()
-            elif code == "__CLOSE__":
+                self.show_message("Disconnecting Wi-Fi…", "")
+                self.run_task(lambda: run_cmd(
+                    ["sudo", "-n", "/usr/local/sbin/tv-wifi-apply", "disconnect"], timeout=25
+                ), self.finish_operation)
+            elif code == "close":
                 self.destroy()
             else:
                 self.open_osk(code)
         elif self.mode == "osk":
             rows = UPPER_ROWS if self.shift else LOWER_ROWS
             self.trigger_osk_key(rows[self.osk_r][self.osk_c])
+        elif self.mode == "error":
+            self.return_to_list()
 
     def on_back(self, _):
         if self.mode in ("osk", "error"):
-            self.scan_networks()
-        elif self.mode == "list":
+            self.return_to_list()
+        elif self.mode in ("list", "scanning"):
             self.destroy()
 
     def on_raw_key(self, event):
@@ -715,7 +757,7 @@ class WifiTVApp(tk.Tk):
             self.password = self.password[:-1]
             self.redraw_osk()
         elif event.char and len(event.char) == 1 and 32 <= ord(event.char) <= 126:
-            self.password += event.char
+            self.password = (self.password + event.char)[:64]
             self.redraw_osk()
 
 
@@ -727,46 +769,46 @@ chmod +x /usr/local/bin/tv-wifi
 # 9c. Redesigned 10-Foot Audio & Display Controls (/usr/local/bin/tv-av-settings)
 cat > /usr/local/bin/tv-av-settings << 'PYEOF'
 #!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import threading
 import tkinter as tk
 
 sys.path.insert(0, "/usr/local/lib")
-from tv_ui import (
-    AMBER,
-    AMBER_SOFT,
-    BG_CANVAS,
-    BG_CARD,
-    BG_ELEVATED,
-    BG_FOCUS,
-    BORDER_SUB,
-    CORAL,
-    IVORY,
-    MINT,
-    PillBadge,
-    RoundedCard,
-    RoundedMeter,
-    STONE,
-)
+import tv_audio
+from tv_surface import Deck
 
 
-def cmd(args):
-    try:
-        return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True).strip()
-    except Exception:
-        return ""
+def reload_flex_launcher():
+    # Match the app store's restart behavior: the TV session relaunches Flex
+    # when the launcher owning this screen exits.
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            process = Path(f"/proc/{pid}")
+            name = (process / "comm").read_text().strip()
+            status = (process / "stat").read_text().rpartition(") ")[2].split()
+            if name == "flex-launcher":
+                os.kill(pid, signal.SIGTERM)
+                return True
+            pid = int(status[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
 
 
 class AVSettingsApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Audio & Display Controls")
-        self.configure(bg=BG_CANVAS)
+        self.title("Audio & UI")
         self.attributes("-fullscreen", True)
-        self.bind("<Escape>", lambda _event: self.destroy())
-        self.bind("<Alt-F4>", lambda _event: self.destroy())
+        self.bind("<Escape>", self.on_back)
+        self.bind("<Alt-F4>", self.on_back)
         self.bind("<Up>", self.on_up)
         self.bind("<Down>", self.on_down)
         self.bind("<Left>", self.on_left)
@@ -778,45 +820,33 @@ class AVSettingsApp(tk.Tk):
         self.options = [
             ("vol", "Master volume", "Overall output level"),
             ("balance", "Stereo balance", "Left ↔ right channel level"),
-            ("bass", "Bass / low", "Low-frequency tone · if supported"),
-            ("treble", "Treble / high", "High-frequency tone · if supported"),
+            ("bass", "Bass", "Low shelf at 105 Hz"),
+            ("treble", "Treble", "High shelf at 5.5 kHz"),
             ("mute", "Mute output", "Toggle sound on or off"),
             ("output", "Output device", "Choose the default audio output"),
             ("test_audio", "Stereo channel test", "Play a left / right speaker test"),
+            ("wallpaper", "Wallpaper color", "Choose a solid color for the launcher"),
             ("restart_ui", "Restart TV session", "Reload launcher and Nanoleaf session"),
             ("close", "Done", "Return to the launcher"),
         ]
-        self.vol_pct = 100
-        self.left_pct = 100
-        self.right_pct = 100
         self.balance = 0
-        self.muted = False
-        self.sinks = []
-        self.sink = "@DEFAULT_SINK@"
-        self.tone_controls = {}
-        self.tone_values = {"bass": None, "treble": None}
-        self._discover_tone_controls()
-
-        header = tk.Frame(self, bg=BG_CANVAS)
-        header.pack(fill="x", padx=56, pady=(32, 14))
-        title_block = tk.Frame(header, bg=BG_CANVAS)
-        title_block.pack(side="left")
-        tk.Label(title_block, text="FLEXOS  /  SOUND STUDIO", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
-        tk.Label(title_block, text="Audio & Quick Settings", font=("DejaVu Sans", 30, "bold"), fg=IVORY, bg=BG_CANVAS).pack(anchor="w")
-        self.vol_badge = PillBadge(header, text="OUTPUT  ·  100%", fg=BG_CANVAS, bg=MINT, border=MINT)
-        self.vol_badge.pack(side="right", pady=10)
-
-        self.msg_lbl = tk.Label(self, text="▲ ▼ Select   ·   ◀ ▶ Adjust   ·   OK Run   ·   BACK Close", font=("DejaVu Sans", 14, "bold"), fg=STONE, bg=BG_CANVAS)
-        self.msg_lbl.pack(anchor="w", padx=56, pady=(0, 14))
-        self.list_frame = tk.Frame(self, bg=BG_CANVAS)
-        self.list_frame.pack(fill="both", expand=True, padx=56, pady=(0, 18))
+        self.audio = tv_audio
+        self.deck = Deck(self, "Audio & UI")
+        self.deck.bind("<Configure>", self.paint_wallpaper_preview, add="+")
+        self.message = ""
+        self.test_running = False
+        self.output_names = {}
+        self.wallpaper = None
+        self.wallpaper_page = ""
+        self.wallpaper_dirty = False
+        self.refresh_output_names()
         self.refresh_audio()
         self.render()
 
     @staticmethod
-    def _run(args):
+    def _run(args, timeout=3):
         try:
-            return subprocess.run(args, check=False, capture_output=True, text=True, timeout=3)
+            return subprocess.run(args, check=False, capture_output=True, text=True, timeout=timeout)
         except (OSError, subprocess.SubprocessError):
             return None
 
@@ -825,138 +855,121 @@ class AVSettingsApp(tk.Tk):
         result = cls._run(args)
         return result.stdout.strip() if result and result.returncode == 0 else ""
 
-    def _discover_tone_controls(self):
-        available = self._output(["amixer", "scontrols"])
-        for key, candidates in (("bass", ("Bass", "Low")), ("treble", ("Treble", "High"))):
-            for candidate in candidates:
-                if re.search(r"Simple mixer control ['\"]" + re.escape(candidate) + r"['\"]", available, re.I):
-                    self.tone_controls[key] = candidate
-                    break
+    def refresh_output_names(self):
+        names = self._output(["pactl", "--format=json", "list", "sinks"])
+        if names:
+            try:
+                self.output_names = {sink["name"]: sink["description"] for sink in json.loads(names)}
+            except (TypeError, KeyError, ValueError):
+                self.output_names = {}
 
-    def _read_tone(self, key):
-        control = self.tone_controls.get(key)
-        if not control:
-            return None
-        output = self._output(["amixer", "sget", control])
-        match = re.search(r"\[(\d+)%\]", output)
-        return int(match.group(1)) if match else None
-
-    def refresh_audio(self):
+    def refresh_volume(self):
+        self.sink = self.audio.volume_sink()
         volume = self._output(["pactl", "get-sink-volume", self.sink])
         levels = [int(value) for value in re.findall(r"(\d+)%", volume)]
-        self.left_pct = levels[0] if levels else 100
+        self.channel_count = len(levels)
+        self.left_pct = levels[0] if levels else 0
         self.right_pct = levels[1] if len(levels) > 1 else self.left_pct
-        self.vol_pct = max(self.left_pct, self.right_pct)
-        self.balance = max(-100, min(100, round(100 * (self.right_pct - self.left_pct) / self.vol_pct))) if self.vol_pct else 0
+        self.vol_pct = max(levels, default=0)
+        if self.channel_count == 2 and self.vol_pct:
+            self.balance = round(100 * (self.right_pct - self.left_pct) / self.vol_pct)
         mute = self._output(["pactl", "get-sink-mute", self.sink])
         self.muted = "yes" in mute.lower()
-        self.tone_values = {key: self._read_tone(key) for key in ("bass", "treble")}
-        sink = self._output(["pactl", "get-default-sink"])
-        self.sink = sink or self.sink
-        self.sinks = [line.split("\t", 2)[1] for line in self._output(["pactl", "list", "short", "sinks"]).splitlines() if len(line.split("\t", 2)) > 1]
-        self.vol_badge.set_badge(
-            f"{'MUTED  ·  ' if self.muted else 'OUTPUT  ·  '}{self.vol_pct}%",
-            fg=BG_CANVAS, bg=CORAL if self.muted else MINT, border=CORAL if self.muted else MINT,
-        )
+
+    def refresh_audio(self):
+        self.refresh_volume()
+        self.tone_values = self.audio.settings()
+        self.sinks = self.audio.outputs()
+
+    def set_audio(self, *args):
+        result = self._run(["pactl", *args])
+        self.message = "" if result and result.returncode == 0 else "Could not change the sound setting."
 
     def _set_channels(self):
         master = max(0, min(100, self.vol_pct))
+        if self.channel_count != 2:
+            self.set_audio("set-sink-volume", self.sink, f"{master}%")
+            return
         if self.balance < 0:
             left, right = master, round(master * (100 + self.balance) / 100)
         else:
             left, right = round(master * (100 - self.balance) / 100), master
-        self._run(["pactl", "set-sink-volume", self.sink, f"{left}%", f"{right}%"])
-        self.left_pct, self.right_pct = left, right
+        self.set_audio("set-sink-volume", self.sink, f"{left}%", f"{right}%")
+
+    def selected_output(self):
+        configured = self.tone_values["output"]
+        return configured if configured in self.sinks else next(iter(self.sinks), "")
 
     def render(self):
-        for widget in self.list_frame.winfo_children():
-            widget.destroy()
-        self.list_frame.grid_columnconfigure(0, weight=3, uniform="settings")
-        self.list_frame.grid_columnconfigure(1, weight=2, uniform="settings")
-        audio = RoundedCard(self.list_frame, radius=24, bg_color=BG_CARD, border_color=BORDER_SUB, pad_x=24, pad_y=20)
-        audio.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        tk.Label(audio.inner, text="SOUND", font=("DejaVu Sans", 12, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
-        tk.Label(audio.inner, text="Tune your listening experience", font=("DejaVu Sans", 18, "bold"), fg=IVORY, bg=BG_CARD).pack(anchor="w", pady=(3, 12))
-        for index, (code, label, detail) in enumerate(self.options[:4]):
-            active = index == self.idx
-            row_bg = BG_FOCUS if active else BG_CARD
-            row = tk.Frame(audio.inner, bg=row_bg, highlightthickness=1, highlightbackground=AMBER if active else BORDER_SUB, padx=12, pady=8)
-            row.pack(fill="x", pady=4)
-            copy = tk.Frame(row, bg=row_bg)
-            copy.pack(side="left", fill="x", expand=True)
-            tk.Label(copy, text=label, font=("DejaVu Sans", 15, "bold" if active else "normal"), fg=AMBER_SOFT if active else IVORY, bg=row_bg).pack(anchor="w")
-            tk.Label(copy, text=detail, font=("DejaVu Sans", 10), fg=STONE, bg=row_bg).pack(anchor="w", pady=(2, 0))
-            value = self._control_value(code)
-            tk.Label(row, text=value, font=("DejaVu Sans", 16, "bold"), fg=CORAL if value == "Unavailable" else IVORY, bg=row_bg, width=13, anchor="e").pack(side="right", padx=(8, 2))
-            if code in ("vol", "bass", "treble") and value != "Unavailable":
-                amount = self.vol_pct if code == "vol" else (self.tone_values.get(code) or 0)
-                meter = RoundedMeter(row, value=amount / 100, fill_color=AMBER, track_color=BG_ELEVATED, parent_bg=row_bg, height=10)
-                meter.configure(width=100)
-                meter.pack(side="right", padx=(6, 0))
-
-        side = RoundedCard(self.list_frame, radius=24, bg_color=BG_CARD, border_color=BORDER_SUB, pad_x=22, pad_y=20)
-        side.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
-        tk.Label(side.inner, text="OUTPUT & TOOLS", font=("DejaVu Sans", 12, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
-        tk.Label(side.inner, text="Stereo channels", font=("DejaVu Sans", 18, "bold"), fg=IVORY, bg=BG_CARD).pack(anchor="w", pady=(3, 10))
-        for label, value in (("LEFT", self.left_pct), ("RIGHT", self.right_pct)):
-            line = tk.Frame(side.inner, bg=BG_CARD)
-            line.pack(fill="x", pady=5)
-            tk.Label(line, text=label, font=("DejaVu Sans", 11, "bold"), fg=STONE, bg=BG_CARD, width=7, anchor="w").pack(side="left")
-            RoundedMeter(line, value=min(1, value / 100), fill_color=AMBER, track_color=BG_ELEVATED, parent_bg=BG_CARD, height=12).pack(side="left", fill="x", expand=True, padx=8)
-            tk.Label(line, text=f"{value}%", font=("DejaVu Sans", 12, "bold"), fg=IVORY, bg=BG_CARD, width=5, anchor="e").pack(side="right")
-        tk.Frame(side.inner, bg=BORDER_SUB, height=1).pack(fill="x", pady=12)
-        self._action_row(side.inner, 4, "Mute", "Unmute" if self.muted else "On")
-        self._action_row(side.inner, 5, "Output device", self.sink.split(".")[-1][:22] if self.sink else "Unavailable")
-        self._action_row(side.inner, 6, "Stereo speaker test", "Press OK to play")
-        self._action_row(side.inner, 7, "Restart TV session", "Press OK to restart")
-        self._action_row(side.inner, 8, "Done", "Return to launcher")
-
-    def _control_value(self, code):
-        if code == "vol":
-            return f"{self.vol_pct}%"
-        if code == "balance":
-            return "CENTER" if abs(self.balance) < 3 else f"{'R' if self.balance > 0 else 'L'} {abs(self.balance)}%"
-        if code in ("bass", "treble"):
-            value = self.tone_values.get(code)
-            return f"{value}%" if value is not None else "Unavailable"
-        return ""
-
-    def _action_row(self, parent, index, label, value):
-        active = index == self.idx
-        bg = BG_FOCUS if active else BG_CARD
-        row = tk.Frame(parent, bg=bg, highlightthickness=1, highlightbackground=AMBER if active else BORDER_SUB, padx=10, pady=8)
-        row.pack(fill="x", pady=4)
-        tk.Label(row, text=label, font=("DejaVu Sans", 12, "bold" if active else "normal"), fg=AMBER_SOFT if active else IVORY, bg=bg).pack(side="left")
-        tk.Label(row, text=value, font=("DejaVu Sans", 10), fg=STONE, bg=bg).pack(side="right", padx=(8, 0))
+        if self.wallpaper_page:
+            self.render_wallpaper()
+            return
+        out = self.selected_output()
+        output = self.output_names.get(out) or out or "Unavailable"
+        short_output = output if len(output) <= 23 else output[:22] + "…"
+        stereo = self.channel_count == 2
+        balance = "Centre" if not self.balance else f"{abs(self.balance)}% {'R' if self.balance > 0 else 'L'}"
+        values = {
+            "vol": f"{self.vol_pct}%" if self.channel_count else "Unavailable",
+            "balance": balance if stereo else "Unavailable",
+            "bass": f"{self.tone_values['bass']:+d} dB",
+            "treble": f"{self.tone_values['treble']:+d} dB",
+            "mute": ("On" if self.muted else "Off") if self.channel_count else "Unavailable",
+            "output": short_output,
+            "wallpaper": self.wallpaper_current if self.wallpaper else "›",
+        }
+        meters = {
+            "vol": self.vol_pct / 100 if self.channel_count else None,
+            "balance": (100 + self.balance) / 200 if stereo else None,
+            "bass": (self.tone_values["bass"] + 12) / 18,
+            "treble": (self.tone_values["treble"] + 12) / 18,
+        }
+        rows = [(label, values.get(code, ""), meters.get(code)) for code, label, _ in self.options]
+        channels = f"Left {self.left_pct}%   ·   Right {self.right_pct}%" if stereo else ""
+        detail = "\n\n".join(filter(None, (self.message, output, channels)))
+        self.deck.show(rows, self.idx, self.options[self.idx][2],
+                       detail,
+                       "↑ ↓   Browse      ← →   Adjust      OK   Select      Back   Close")
 
     def on_up(self, _event):
+        if self.wallpaper_page:
+            return self.move_wallpaper(-1)
         self.idx = (self.idx - 1) % len(self.options)
         self.render()
         return "break"
 
     def on_down(self, _event):
+        if self.wallpaper_page:
+            return self.move_wallpaper(1)
         self.idx = (self.idx + 1) % len(self.options)
         self.render()
         return "break"
 
     def on_left(self, _event):
+        if self.wallpaper_page:
+            return self.move_wallpaper(-1)
         self.adjust(-1)
         return "break"
 
     def on_right(self, _event):
+        if self.wallpaper_page:
+            return self.move_wallpaper(1)
         self.adjust(1)
         return "break"
 
     def adjust(self, direction):
         code = self.options[self.idx][0]
-        if code == "vol":
+        if code in ("vol", "balance"):
+            self.refresh_volume()
+        if code == "vol" and self.channel_count:
             self.vol_pct = max(0, min(100, self.vol_pct + direction * 5))
             self._set_channels()
-        elif code == "balance":
+        elif code == "balance" and self.channel_count == 2:
             self.balance = max(-100, min(100, self.balance + direction * 5))
             self._set_channels()
-        elif code in self.tone_controls:
-            self._run(["amixer", "sset", self.tone_controls[code], f"5%{'+' if direction > 0 else '-'}"])
+        elif code in ("bass", "treble"):
+            ok = self.audio.adjust(code, direction)
+            self.message = "" if ok else "Sound filter unavailable. Try restarting the TV session."
         elif code == "output":
             self.cycle_output(direction)
             return
@@ -967,36 +980,180 @@ class AVSettingsApp(tk.Tk):
 
     def cycle_output(self, direction):
         if not self.sinks:
-            self.msg_lbl.config(text="No audio outputs found", fg=CORAL)
+            self.message = "No audio outputs found."
+            self.render()
             return
-        current = self.sinks.index(self.sink) if self.sink in self.sinks else 0
-        self.sink = self.sinks[(current + direction) % len(self.sinks)]
-        self._run(["pactl", "set-default-sink", self.sink])
-        for line in self._output(["pactl", "list", "short", "sink-inputs"]).splitlines():
-            fields = line.split("\t")
-            if fields:
-                self._run(["pactl", "move-sink-input", fields[0], self.sink])
+        data = self.audio.settings()
+        current = self.sinks.index(self.selected_output())
+        data["output"] = self.sinks[(current + direction) % len(self.sinks)]
+        try:
+            self.audio.save(data)
+            self.message = "Switching output…"
+            self.after(1500, self.output_changed)
+        except OSError:
+            self.message = "Could not save the selected output."
         self.refresh_audio()
         self.render()
 
+    def output_changed(self):
+        if self.message == "Switching output…":
+            self.message = ""
+        self.refresh_audio()
+        self.render()
+
+    def play_test(self):
+        if self.test_running:
+            return
+        self.test_running = True
+        self.message = "Playing left and right channel test…"
+
+        def play():
+            return self._run(["speaker-test", "-c", "2", "-t", "wav", "-l", "1"], timeout=12)
+
+        results = []
+        worker = threading.Thread(target=lambda: results.append(play()), daemon=True)
+
+        def finish():
+            if worker.is_alive():
+                self.after(100, finish)
+                return
+            result = results[0] if results else None
+            self.test_running = False
+            self.message = "Stereo test finished." if result and result.returncode == 0 else "Could not play the stereo test."
+            self.render()
+
+        worker.start()
+        self.after(100, finish)
+
+    def open_wallpaper(self):
+        if self.wallpaper is None:
+            try:
+                import tv_wallpaper
+                self.wallpaper_current = tv_wallpaper.current()
+            except (ImportError, OSError, ValueError):
+                self.message = "Wallpaper colors are unavailable."
+                self.render()
+                return
+            self.wallpaper = tv_wallpaper
+            self.wallpaper_names = tuple(tv_wallpaper.COLORS)
+        self.wallpaper_idx = (
+            self.wallpaper_names.index(self.wallpaper_current)
+            if self.wallpaper_current in self.wallpaper_names else 0
+        )
+        self.wallpaper_page = "colors"
+        self.wallpaper_status = ""
+        self.render()
+
+    def move_wallpaper(self, direction):
+        if self.wallpaper_page == "confirm":
+            self.wallpaper_confirm = (self.wallpaper_confirm + direction) % 2
+        else:
+            self.wallpaper_idx = (self.wallpaper_idx + direction) % len(self.wallpaper_names)
+            self.wallpaper_status = ""
+        self.render()
+        return "break"
+
+    def render_wallpaper(self):
+        name = self.wallpaper_names[self.wallpaper_idx]
+        if self.wallpaper_page == "confirm":
+            rows = [("Apply color", name), ("Keep browsing", "")]
+            detail = self.wallpaper_status or "The launcher reloads when you leave settings."
+            self.deck.show(rows, self.wallpaper_confirm, "Apply this wallpaper?", detail,
+                           "↑ ↓   Choose      OK   Confirm      Back   Colors")
+        else:
+            rows = [(color, "Current" if color == self.wallpaper_current else "")
+                    for color in self.wallpaper_names]
+            detail = self.wallpaper_status or "Launcher wallpaper preview"
+            self.deck.show(rows, self.wallpaper_idx, name, detail,
+                           "↑ ↓   Browse colors      OK   Select      Back   Audio & UI")
+        self.paint_wallpaper_preview()
+
+    def paint_wallpaper_preview(self, _event=None):
+        if not self.wallpaper_page:
+            return
+        canvas = self.deck
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if min(width, height) < 100:
+            return
+        name = self.wallpaper_names[self.wallpaper_idx]
+        scale = min(width / 1920, height / 1080)
+        left, top = round(104 * scale), round(height * .64)
+        preview_width = round(510 * scale)
+        bottom = top + round(preview_width * 9 / 16)
+        canvas.delete("wallpaper-preview")
+        canvas.create_rectangle(left, top, left + preview_width, bottom,
+                                fill=self.wallpaper.COLORS[name], outline="#92ADC6",
+                                width=max(1, round(2 * scale)), tags="wallpaper-preview")
+
+    def select_wallpaper(self):
+        name = self.wallpaper_names[self.wallpaper_idx]
+        if self.wallpaper_page == "colors":
+            self.wallpaper_page = "confirm"
+            self.wallpaper_confirm = 0
+            self.wallpaper_status = ""
+        elif self.wallpaper_confirm == 1:
+            self.wallpaper_page = "colors"
+            self.wallpaper_status = ""
+        else:
+            try:
+                self.wallpaper.apply(name)
+            except (OSError, RuntimeError, ValueError):
+                self.wallpaper_status = "Could not save this color. Try again."
+            else:
+                self.wallpaper_current = name
+                self.wallpaper_dirty = True
+                self.wallpaper_page = "colors"
+                self.wallpaper_status = "Saved. The launcher reloads when you leave."
+        self.render()
+
+    def restart_session(self):
+        try:
+            subprocess.Popen(["sudo", "-n", "/usr/bin/systemctl", "restart", "getty@tty1"])
+        except OSError:
+            self.message = "Could not restart the TV session."
+            self.render()
+        else:
+            self.destroy()
+
+    def close_settings(self):
+        if self.wallpaper_dirty and not reload_flex_launcher():
+            self.restart_session()
+        else:
+            self.destroy()
+
+    def on_back(self, _event):
+        if self.wallpaper_page == "confirm":
+            self.wallpaper_page = "colors"
+            self.wallpaper_status = ""
+            self.render()
+        elif self.wallpaper_page:
+            self.wallpaper_page = ""
+            self.message = "Wallpaper saved. Reloads when you leave settings." if self.wallpaper_dirty else ""
+            self.render()
+        else:
+            self.close_settings()
+        return "break"
+
     def on_enter(self, _event):
+        if self.wallpaper_page:
+            self.select_wallpaper()
+            return "break"
         code = self.options[self.idx][0]
         if code == "mute":
-            self._run(["pactl", "set-sink-mute", self.sink, "toggle"])
+            self.set_audio("set-sink-mute", self.audio.volume_sink(), "toggle")
         elif code == "output":
             self.cycle_output(1)
             return "break"
         elif code == "test_audio":
-            self.msg_lbl.config(text="Playing left and right channel test…", fg=MINT)
-            def play_test():
-                self._run(["speaker-test", "-c", "2", "-t", "wav", "-l", "1"])
-                self.after(0, lambda: self.msg_lbl.config(text="Stereo test finished · select another control", fg=STONE))
-            threading.Thread(target=play_test, daemon=True).start()
+            self.play_test()
+        elif code == "wallpaper":
+            self.open_wallpaper()
+            return "break"
         elif code == "restart_ui":
-            subprocess.Popen(["sudo", "/usr/bin/systemctl", "restart", "getty@tty1"])
-            self.destroy()
+            self.restart_session()
+            return "break"
         elif code == "close":
-            self.destroy()
+            self.close_settings()
             return "break"
         else:
             self.adjust(1)

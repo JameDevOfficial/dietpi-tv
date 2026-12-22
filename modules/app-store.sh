@@ -1,15 +1,55 @@
 # --- App store screen and fixed privileged app installer ---
 log "Installing curated app store..."
 cat > /usr/local/sbin/tv-app-store-admin << 'PYEOF'
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 import json
 import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 FLADDER_ID = "nl.jknaapen.fladder"
-APP_IDS = ("fladder", "youtube", "limusic", "bluetooth")
+APP_IDS = ("fladder", "youtube", "limusic", "bluetooth", "vlc")
+APT_PACKAGES = {
+    "youtube": ("chromium",),
+    "limusic": (
+        "git", "build-essential", "cmake", "pkg-config", "libwebkit2gtk-4.1-dev",
+        "libgtk-3-dev", "libssl-dev", "libdbus-1-dev", "libmpv-dev",
+        "libxkbcommon-dev", "libxkbcommon-x11-dev", "libwayland-dev",
+        "libfontconfig-dev", "libfreetype-dev",
+    ),
+    "bluetooth": ("bluez", "bluez-alsa-utils", "libasound2-plugins", "python3-dbus", "python3-gi"),
+    "vlc": ("vlc",),
+}
+BLUETOOTH_SERVICES = ("bluetooth.service", "bluealsa.service")
+GLOBAL_PLAYER = "bluealsa-aplay.service"
+
+
+def systemctl_status(action, service):
+    return subprocess.run(
+        ["/usr/bin/systemctl", action, service], capture_output=True,
+        text=True, check=False, timeout=10,
+    )
+
+
+def bluetooth_installed():
+    for package in APT_PACKAGES["bluetooth"]:
+        status = subprocess.run(
+            ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status}", package],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, check=False, timeout=10,
+        )
+        if status.returncode != 0 or status.stdout.strip() != "installed":
+            return False
+    for service in BLUETOOTH_SERVICES:
+        for action in ("is-enabled", "is-active"):
+            if systemctl_status(action, service).returncode != 0:
+                return False
+    # The TV session runs its own player. The global player must stay off.
+    enabled = systemctl_status("is-enabled", GLOBAL_PLAYER).stdout.strip()
+    active = systemctl_status("is-active", GLOBAL_PLAYER).stdout.strip()
+    return enabled in ("disabled", "masked", "masked-runtime") and active in ("inactive", "failed")
 
 
 def is_installed(app_id):
@@ -22,42 +62,16 @@ def is_installed(app_id):
         ).returncode == 0
     if app_id == "youtube":
         return any(shutil.which(name) for name in ("chromium", "chromium-browser"))
-    if app_id == "bluetooth":
-        packages = ("bluez", "libspa-0.2-bluetooth", "blueman")
-        packages_installed = all(
-            subprocess.run(
-                ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status}", package],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                check=False,
-                timeout=10,
-            ).stdout.strip() == "installed"
-            for package in packages
-        )
-        if not packages_installed:
-            return False
+    if app_id == "limusic":
+        directory = Path.home() / ".local/lib/tv-limusic"
         return all(
-            subprocess.run(
-                ["/usr/bin/systemctl", action, "--quiet", "bluetooth.service"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=10,
-            ).returncode == 0
-            for action in ("is-enabled", "is-active")
+            (directory / name).is_file() and os.access(directory / name, os.X_OK)
+            for name in ("limusic-native", "limusic-login")
         )
-    if app_id == "limusic" and os.path.isfile("/usr/bin/snap"):
-        try:
-            return subprocess.run(
-                ["/usr/bin/snap", "list", "limusic"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=15,
-            ).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            return False
+    if app_id == "bluetooth":
+        return bluetooth_installed()
+    if app_id == "vlc":
+        return os.path.isfile("/usr/bin/vlc") and os.access("/usr/bin/vlc", os.X_OK)
     return False
 
 
@@ -79,53 +93,32 @@ def install_app(app_id):
             ["/usr/bin/flatpak", "remote-add", "--system", "--if-not-exists", "flathub", "https://flathub.org/repo/flathub.flatpakrepo"],
             ["/usr/bin/flatpak", "install", "--system", "--assumeyes", "flathub", FLADDER_ID],
         )
-    elif app_id == "youtube":
+    elif app_id in APT_PACKAGES:
         commands = (
             ["/usr/bin/apt-get", "update"],
-            ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends", "chromium"],
+            ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends", *APT_PACKAGES[app_id]],
         )
-    elif app_id == "bluetooth":
-        commands = (
-            ["/usr/bin/apt-get", "update"],
-            ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends", "bluez", "libspa-0.2-bluetooth", "blueman"],
-            ["/usr/bin/systemctl", "enable", "--now", "bluetooth.service"],
-        )
-    elif app_id == "limusic":
-        commands = []
-        if not os.path.isfile("/usr/bin/snap"):
-            commands.extend((
-                ["/usr/bin/apt-get", "update"],
-                ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends", "snapd"],
-            ))
-        commands.extend((
-            ["/usr/bin/systemctl", "enable", "--now", "snapd.socket"],
-            ["/usr/bin/snap", "debug", "confinement"],
-            ["/usr/bin/snap", "install", "limusic"],
-        ))
+        if app_id == "bluetooth":
+            commands += (
+                ["/usr/bin/systemctl", "disable", "--now", GLOBAL_PLAYER],
+                ["/usr/bin/systemctl", "enable", "--now", *BLUETOOTH_SERVICES],
+            )
     else:
         raise ValueError(f"Unsupported app ID: {app_id}")
 
     for command in commands:
-        if command[:3] == ["/usr/bin/snap", "debug", "confinement"]:
-            result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=30)
-            confinement = (result.stdout or "").strip().lower()
-            print(f"Snap confinement: {confinement or 'unavailable'}", flush=True)
-            if result.returncode != 0 or confinement != "strict":
-                print("LiMusic Snap requires strict AppArmor confinement, which is unavailable on this system.", file=sys.stderr, flush=True)
-                print("snapd may already have been installed and enabled. Reboot once, then retry; if confinement is still not strict, this DietPi image is not currently supported.", file=sys.stderr, flush=True)
-                return False
-            continue
         if not run(command):
             print(f"Installation failed while running: {command[0]}", file=sys.stderr, flush=True)
-            if app_id == "limusic":
-                print("If snapd was just installed, reboot and retry the LiMusic install.", file=sys.stderr, flush=True)
             return False
+    if app_id == "limusic":
+        print("LiMusic build dependencies are ready.", flush=True)
+        return True
     if not is_installed(app_id):
-        print(f"The package manager did not report {app_id} as installed.", file=sys.stderr, flush=True)
+        print(f"The system did not report {app_id} as installed.", file=sys.stderr, flush=True)
         return False
     print(f"Installed {app_id}.", flush=True)
     if app_id == "bluetooth":
-        print("Restart the TV session once so WirePlumber loads the newly installed Bluetooth plugin.", flush=True)
+        print("Restart the TV session to use Bluetooth audio.", flush=True)
     return True
 
 
@@ -134,8 +127,8 @@ def main(argv=None):
     if argv == ["--status"]:
         print(json.dumps(installed_apps(), sort_keys=True))
         return 0
-    if not argv or argv[0] != "--install" or len(argv) < 2:
-        print("Usage: tv-app-store-admin --status | --install fladder [youtube] [limusic] [bluetooth]", file=sys.stderr)
+    if len(argv) < 2 or argv[0] != "--install":
+        print(f"Usage: tv-app-store-admin --status | --install APP [APP ...]\nApps: {', '.join(APP_IDS)}", file=sys.stderr)
         return 2
     if os.geteuid() != 0:
         print("App installation must run with administrator authorization.", file=sys.stderr)
@@ -147,7 +140,8 @@ def main(argv=None):
 
     succeeded = True
     for app_id in requested:
-        if is_installed(app_id):
+        # LiMusic's binaries belong to the TV account; sudo only installs its dependencies.
+        if app_id != "limusic" and is_installed(app_id):
             print(f"Already installed: {app_id}.", flush=True)
         elif not install_app(app_id):
             succeeded = False
@@ -166,27 +160,45 @@ import os
 import pwd
 import queue
 import re
-import signal
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import textwrap
 import threading
 import tkinter as tk
+from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
-from tv_ui import AMBER, BG_CANVAS, BG_CARD, BG_ELEVATED, BG_FOCUS, BORDER_SUB, CORAL, IVORY, MINT, STONE, PillBadge, RoundedCard
+from tv_surface import Deck
 
 ADMIN_PATH = "/usr/local/sbin/tv-app-store-admin"
 ASKPASS_PATH = "/usr/local/bin/tv-update-askpass"
 SUDO_PATH = "/usr/bin/sudo"
-APPS = (
-    ("fladder", "Jellyfin · Fladder", "Native Jellyfin client installed from Flathub."),
-    ("youtube", "YouTube · Chromium", "Chromium TV mode. Existing VacuumTube installs remain preferred by the YouTube launcher."),
-    ("limusic", "LiMusic Desktop · Android link", "Unofficial community ARM64 Snap of LiMusic Desktop. Link the Android app to control this Pi's player; this is not generic phone-audio casting. Audio plays on the Pi. Requires snapd and strict AppArmor confinement. Listen Together syncs playback state, not audio."),
-    ("bluetooth", "Bluetooth Audio · A2DP", "Receive phone audio over Bluetooth A2DP. Installs BlueZ, PipeWire Bluetooth, and Blueman. Restart the TV session after install; pair with discoverability enabled only briefly."),
+LIMUSIC_BUILD_PATH = "/usr/local/bin/tv-build-limusic"
+APPS = {
+    "fladder": ("Jellyfin · Fladder", "Native Jellyfin client installed from Flathub."),
+    "youtube": ("YouTube · Chromium", "Opens YouTube in TV mode. The launcher still prefers an existing VacuumTube install."),
+    "limusic": ("LiMusic Desktop", "Link the Android app to control music playback on this TV. The native build can take a long time."),
+    "bluetooth": ("Bluetooth Audio", "Play phone audio on the TV over Bluetooth. Restart the TV session after installing BlueZ and BlueALSA."),
+    "vlc": ("VLC", "Play video and audio with VLC, installed from Debian."),
+}
+MAIN_TILES = (
+    ("fladder", "Jellyfin", "jellyfin.png", "/usr/local/bin/launch-fladder"),
+    ("youtube", "YouTube", "youtube.png", "/usr/local/bin/launch-youtube"),
+    ("limusic", "LiMusic", "limusic.png", "/usr/local/bin/launch-limusic"),
+    ("bluetooth", "Bluetooth Audio", "bluetooth.png", "/usr/local/bin/launch-bluetooth-audio"),
+    ("vlc", "VLC", "vlc.png", "/usr/local/bin/launch-vlc"),
 )
+CATALOG_HINT = "↑ ↓  Browse     OK  Select     Back  Close"
+OPERATION_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
+
+
+def preview_text(text, limit):
+    return textwrap.shorten(text, width=limit, placeholder="…")
 
 
 def current_session_username():
@@ -196,7 +208,9 @@ def current_session_username():
         account = pwd.getpwuid(os.getuid())
     except KeyError:
         return None
-    return account.pw_name if account.pw_uid > 0 and re.fullmatch(r"[A-Za-z0-9_.-]+", account.pw_name) and not account.pw_name.startswith("-") else None
+    if account.pw_uid > 0 and re.fullmatch(r"[A-Za-z0-9_.-]+", account.pw_name) and not account.pw_name.startswith("-"):
+        return account.pw_name
+    return None
 
 
 def is_root_managed_file(path, executable=False):
@@ -209,28 +223,24 @@ def is_root_managed_file(path, executable=False):
             return False
         if executable and not os.access(candidate, os.X_OK):
             return False
-        directory = candidate.parent
-        while True:
+        for directory in candidate.parents:
             info = os.lstat(directory)
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
                 return False
-            parent = directory.parent
-            if parent == directory:
-                break
-            directory = parent
         return True
     except OSError:
         return False
 
 
 def build_install_command(app_ids, sudo_path=SUDO_PATH, admin_path=ADMIN_PATH):
-    allowed = {app_id for app_id, _title, _description in APPS}
-    if not app_ids or len(set(app_ids)) != len(app_ids) or any(app_id not in allowed for app_id in app_ids):
+    if not app_ids or len(set(app_ids)) != len(app_ids) or any(app_id not in APPS for app_id in app_ids):
         raise ValueError("Select one or more apps from the catalog.")
     return [sudo_path, "-A", "--", admin_path, "--install", *app_ids]
 
 
 def read_installed_apps(admin_path=ADMIN_PATH):
+    if os.geteuid() == 0:
+        raise RuntimeError("Run the app store from the non-root TV session.")
     if not is_root_managed_file(admin_path, executable=True):
         raise RuntimeError(f"The app catalog helper is missing or not root-managed: {admin_path}")
     result = subprocess.run([admin_path, "--status"], capture_output=True, text=True, check=False, timeout=15)
@@ -239,7 +249,7 @@ def read_installed_apps(admin_path=ADMIN_PATH):
     data = json.loads(result.stdout)
     if not isinstance(data, dict):
         raise RuntimeError("The app status response was invalid.")
-    return {app_id: bool(data.get(app_id)) for app_id, _title, _description in APPS}
+    return {app_id: bool(data.get(app_id)) for app_id in APPS}
 
 
 def youtube_launcher_available(installed):
@@ -262,7 +272,7 @@ def replace_main_entries(config_path, installed):
     except StopIteration as error:
         raise RuntimeError("Could not locate the Flex Launcher Main menu section.") from error
 
-    app_commands = {"/usr/local/bin/launch-fladder", "/usr/local/bin/launch-youtube", "/usr/local/bin/launch-limusic", "/usr/local/bin/launch-bluetooth-audio", ":submenu Options"}
+    app_commands = {command for _app, _label, _icon, command in MAIN_TILES} | {":submenu Options"}
     custom_entries = []
     other_lines = []
     for line in lines[start + 1:end]:
@@ -272,33 +282,28 @@ def replace_main_entries(config_path, installed):
         elif match.group(1).rsplit(";", 1)[-1].strip() not in app_commands:
             custom_entries.append(match.group(1))
 
-    entries = []
-    next_index = 1
     icon_dir = path.parent / "assets/icons"
-    if installed.get("fladder"):
-        entries.append(f"Entry{next_index}=Jellyfin;{icon_dir / 'jellyfin.png'};/usr/local/bin/launch-fladder")
-        next_index += 1
-    if youtube_launcher_available(installed):
-        entries.append(f"Entry{next_index}=YouTube;{icon_dir / 'youtube.png'};/usr/local/bin/launch-youtube")
-        next_index += 1
-    if installed.get("limusic"):
-        entries.append(f"Entry{next_index}=LiMusic;{icon_dir / 'limusic.png'};/usr/local/bin/launch-limusic")
-        next_index += 1
-    if installed.get("bluetooth"):
-        entries.append(f"Entry{next_index}=Bluetooth Audio;{icon_dir / 'bluetooth.png'};/usr/local/bin/launch-bluetooth-audio")
-        next_index += 1
-    for entry in custom_entries:
-        entries.append(f"Entry{next_index}={entry}")
-        next_index += 1
-    entries.append(f"Entry{next_index}=Options;{icon_dir / 'options.png'};:submenu Options")
-    lines[start + 1:end] = entries + other_lines
+    available = dict(installed, youtube=youtube_launcher_available(installed))
+    entries = [
+        f"{label};{icon_dir / icon};{command}"
+        for app, label, icon, command in MAIN_TILES if available.get(app)
+    ]
+    entries.extend(custom_entries)
+    entries.append(f"Options;{icon_dir / 'options.png'};:submenu Options")
+    lines[start + 1:end] = [f"Entry{i}={entry}" for i, entry in enumerate(entries, 1)] + other_lines
 
-    temporary = path.with_name(path.name + ".app-store-tmp")
-    if temporary.exists() or temporary.is_symlink():
-        raise RuntimeError("A temporary Flex config file already exists; remove it before continuing.")
-    temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    temporary.chmod(stat.S_IMODE(path.stat().st_mode))
-    os.replace(temporary, path)
+    updated = "\n".join(lines) + "\n"
+    if updated == text:
+        return
+    handle = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(updated)
+        temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def find_flex_launcher_ancestor():
@@ -311,7 +316,7 @@ def find_flex_launcher_ancestor():
             if match is None:
                 return None
             parent = int(match.group(1))
-        except (OSError, ValueError, IndexError):
+        except (OSError, ValueError):
             return None
         if name == "flex-launcher":
             return pid
@@ -320,246 +325,234 @@ def find_flex_launcher_ancestor():
 
 
 class InstallTask:
-    def __init__(self, app_ids, output_queue):
+    def __init__(self, app_ids, progress):
         self.app_ids = tuple(app_ids)
-        self.output_queue = output_queue
+        self.progress = progress
 
     def run(self):
         if current_session_username() is None:
-            return False, "Run the app store from the non-root TV session."
-        try:
-            command = build_install_command(self.app_ids)
-        except ValueError as error:
-            return False, str(error)
-        for path, executable in ((ADMIN_PATH, True), (ASKPASS_PATH, True), (SUDO_PATH, True)):
-            if not is_root_managed_file(path, executable):
-                return False, f"Refusing privileged install: {path} is missing or not root-managed."
-        environment = os.environ.copy()
-        environment["SUDO_ASKPASS"] = ASKPASS_PATH
-        try:
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", shell=False, start_new_session=True, bufsize=1, env=environment)
-            recent = []
-            if process.stdout:
-                for line in process.stdout:
-                    clean = re.sub(r"\x1b\[[0-9;]*m", "", line).rstrip()
-                    if clean:
-                        self.output_queue.put(clean)
-                        recent = (recent + [clean])[-5:]
-                process.stdout.close()
+            raise RuntimeError("Run the app store from the non-root TV session.")
+        command = build_install_command(self.app_ids)
+        paths = [ADMIN_PATH, ASKPASS_PATH, SUDO_PATH]
+        if "limusic" in self.app_ids:
+            paths.append(LIMUSIC_BUILD_PATH)
+        for path in paths:
+            if not is_root_managed_file(path, executable=True):
+                raise RuntimeError(f"Required installer is missing or not root-managed: {path}")
+        environment = dict(os.environ, SUDO_ASKPASS=ASKPASS_PATH)
+        self.run_stage("System installation", command, environment)
+        if "limusic" in self.app_ids:
+            self.run_stage("Building LiMusic", [LIMUSIC_BUILD_PATH], os.environ.copy())
+
+    def run_stage(self, stage, command, environment):
+        self.progress(stage, "")
+        recent = deque(maxlen=3)
+        with subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", start_new_session=True, env=environment,
+        ) as process:
+            for line in process.stdout:
+                clean = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).split())
+                if clean:
+                    self.progress(stage, preview_text(clean, 125))
+                    recent.append(clean[:100])
             code = process.wait()
-        except OSError as error:
-            return False, f"Could not start app installation: {error}"
-        return (True, "Selected apps are installed.") if code == 0 else (False, f"App installation failed (exit code {code}).\n" + "\n".join(recent))
+        if code:
+            raise RuntimeError(f"{stage} failed (exit {code}).\n" + "\n".join(recent))
 
 
 class AppStore(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("App Store")
-        self.configure(bg=BG_CANVAS)
         self.attributes("-fullscreen", True)
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
-        self.bind("<Escape>", lambda _event: self.destroy() if not self.applying else None)
-        self.bind("<BackSpace>", lambda _event: self.destroy() if not self.applying else None)
-        self.bind("<Up>", self.focus_previous)
-        self.bind("<Down>", self.focus_next)
-        self.session_user = current_session_username()
-        self.installed = read_installed_apps()
-        self.variables = {}
-        self.controls = []
-        self.focus_index = 0
-        self.applying = False
-        self.pending_install = None
-        self.task_thread = None
-        self.output_queue = queue.Queue()
+        self.deck = Deck(self, "App Store")
+        self.installed = {}
+        self.selected = set()
+        self.restart_ready = False
+        self.catalog_index = 0
+        self.events = queue.Queue()
+        self.protocol("WM_DELETE_WINDOW", self.back)
+        for key, delta in (("Up", -1), ("Down", 1), ("Left", -1), ("Right", 1)):
+            self.bind(f"<{key}>", lambda event, step=delta: self.move(step))
+        for key in ("Return", "KP_Enter", "space"):
+            self.bind(f"<{key}>", self.activate)
+        for key in ("Escape", "BackSpace"):
+            self.bind(f"<{key}>", self.back)
+        self.deck.focus_set()
+        self.load_catalog()
 
-        header = tk.Frame(self, bg=BG_CANVAS)
-        header.pack(fill="x", padx=64, pady=(34, 10))
-        title = tk.Frame(header, bg=BG_CANVAS)
-        title.pack(side="left")
-        tk.Label(title, text="APP CATALOG", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
-        tk.Label(title, text="Choose what to install", font=("DejaVu Sans", 30, "bold"), fg=IVORY, bg=BG_CANVAS).pack(anchor="w")
-        PillBadge(header, text="CURATED · ARM64", fg=MINT, bg=BG_CARD, border=BORDER_SUB).pack(side="right")
+    def show(self, rows, index, heading, detail, hint=CATALOG_HINT):
+        self.rows, self.index = rows, index
+        self.heading, self.detail, self.hint = heading, detail, hint
+        self.paint()
 
-        workspace = tk.Frame(self, bg=BG_CANVAS)
-        workspace.pack(fill="both", expand=True, padx=110, pady=12)
-        card = RoundedCard(workspace, radius=24, bg_color=BG_CARD, border_color=BORDER_SUB, pad_x=36, pad_y=28)
-        card.pack(fill="both", expand=True)
-        content = card.inner
-        tk.Label(content, text="Select apps, then choose Install selected. Administrator authorization is required; no passwordless install permission is added.", font=("DejaVu Sans", 15), fg=STONE, bg=BG_CARD, wraplength=1200, justify="left").pack(anchor="w", pady=(0, 18))
+    def paint(self):
+        self.deck.show([row[:2] for row in self.rows], self.index, self.heading, self.detail, self.hint)
 
-        for app_id, title_text, description in APPS:
-            self.add_app_row(content, app_id, title_text, description)
+    def catalog(self):
+        self.page = "catalog"
+        rows = []
+        for app_id, (title, _description) in APPS.items():
+            installed = self.installed[app_id]
+            label = "Installed" if installed else "Selected" if app_id in self.selected else "Available"
+            action = None if installed else lambda app=app_id: self.toggle(app)
+            rows.append((title, label, action))
+        rows.append(("Review installation", f"{len(self.selected)} selected", self.confirm if self.selected else None))
+        if self.restart_ready:
+            rows.append(("Restart Flex Launcher", "", self.restart_launcher))
+        rows.append(("Close catalog", "", self.destroy))
+        index = min(self.catalog_index, len(rows) - 1)
+        heading, detail = self.catalog_preview(index)
+        self.show(rows, index, heading, detail)
 
-        self.status = tk.Label(content, text="Installed apps are marked. Selected apps are installed only after confirmation.", font=("DejaVu Sans", 14), fg=STONE, bg=BG_ELEVATED, padx=18, pady=14, anchor="w", justify="left", wraplength=1200)
-        self.status.pack(fill="x", pady=(18, 12))
-        actions = tk.Frame(content, bg=BG_CARD)
-        actions.pack(fill="x")
-        self.restart_button = tk.Button(actions, text="Restart Flex Launcher", command=self.restart_launcher, state="disabled", font=("DejaVu Sans", 15), fg=IVORY, bg=BG_ELEVATED, activebackground=BG_FOCUS, relief="flat", padx=24, pady=12)
-        self.restart_button.pack(side="left")
-        self.bind_remote_activate(self.restart_button)
-        self.cancel_button = tk.Button(actions, text="Cancel", command=self.cancel_confirmation, state="disabled", font=("DejaVu Sans", 15), fg=IVORY, bg=BG_ELEVATED, relief="flat", padx=24, pady=12)
-        self.cancel_button.pack(side="right", padx=(0, 10))
-        self.bind_remote_activate(self.cancel_button)
-        self.install_button = tk.Button(actions, text="Install selected", command=self.confirm_install, font=("DejaVu Sans", 17, "bold"), fg=IVORY, bg="#30240F", activebackground="#493611", activeforeground=IVORY, relief="flat", padx=28, pady=14)
-        self.install_button.pack(side="right")
-        self.bind_remote_activate(self.install_button)
-        tk.Label(self, text="↑ / ↓ Navigate   •   OK / Space Select   •   Back / Esc Close", font=("DejaVu Sans", 12, "bold"), fg=STONE, bg=BG_CANVAS).pack(fill="x", padx=64, pady=(4, 22))
-        self.after(100, self.set_initial_focus)
+    def catalog_preview(self, index):
+        if index < len(APPS):
+            title, detail = tuple(APPS.values())[index]
+            return title, detail
+        if index == len(APPS):
+            return "Review installation", "Select the apps you want, then review your choices before installing."
+        if self.restart_ready and index == len(APPS) + 1:
+            return "Reload app tiles", "Restart Flex Launcher to show new tiles on the home screen."
+        return "Close catalog", "Return to Flex Launcher."
 
-    def add_app_row(self, parent, app_id, title, description):
-        row = tk.Frame(parent, bg=BG_ELEVATED, padx=18, pady=12, highlightthickness=1, highlightbackground=BORDER_SUB)
-        row.pack(fill="x", pady=5)
-        installed = self.installed.get(app_id, False)
-        variable = tk.BooleanVar(value=installed)
-        self.variables[app_id] = variable
-        check = tk.Checkbutton(row, text=title, variable=variable, state="disabled" if installed else "normal", font=("DejaVu Sans", 17, "bold"), fg=IVORY, disabledforeground=MINT, selectcolor=BG_FOCUS, activebackground=BG_ELEVATED, activeforeground=IVORY, bg=BG_ELEVATED, anchor="w", padx=10)
-        check.pack(side="left", fill="x", expand=True)
-        self.bind_remote_activate(check)
-        tk.Label(row, text=("INSTALLED" if installed else "AVAILABLE"), font=("DejaVu Sans", 11, "bold"), fg=MINT if installed else AMBER, bg=BG_ELEVATED).pack(side="right", padx=12)
-        tk.Label(parent, text=description, font=("DejaVu Sans", 12), fg=STONE, bg=BG_CARD, anchor="w").pack(fill="x", padx=22, pady=(0, 5))
-        self.controls.append(check)
+    def toggle(self, app_id):
+        self.selected.symmetric_difference_update((app_id,))
+        self.catalog()
 
-    def add_unavailable_row(self, parent, title, description):
-        row = tk.Frame(parent, bg=BG_ELEVATED, padx=18, pady=12, highlightthickness=1, highlightbackground=BORDER_SUB)
-        row.pack(fill="x", pady=(10, 3))
-        tk.Label(row, text=title, font=("DejaVu Sans", 17, "bold"), fg=STONE, bg=BG_ELEVATED, anchor="w").pack(side="left", fill="x", expand=True)
-        tk.Label(row, text="NOT AVAILABLE", font=("DejaVu Sans", 11, "bold"), fg=CORAL, bg=BG_ELEVATED).pack(side="right", padx=12)
-        tk.Label(parent, text=description, font=("DejaVu Sans", 12), fg=STONE, bg=BG_CARD, anchor="w", wraplength=1200).pack(fill="x", padx=22, pady=(0, 5))
+    def confirm(self):
+        self.page = "confirm"
+        names = ", ".join(title for app, (title, _) in APPS.items() if app in self.selected)
+        detail = "Administrator authorization is required."
+        if "limusic" in self.selected:
+            detail += " The LiMusic native build can take a long time."
+        self.show(
+            [("Cancel", "", self.catalog), ("Install apps", f"{len(self.selected)} selected", self.install)],
+            0, "Confirm installation", f"{names}\n\n{detail}",
+            "↑ ↓  Choose     OK  Confirm     Back  Cancel",
+        )
 
-    def set_initial_focus(self):
-        for control in self.controls:
-            if str(control.cget("state")) == "normal":
-                control.focus_set()
-                return
-        self.install_button.focus_set()
-
-    def focusables(self):
-        controls = [control for control in self.controls if str(control.cget("state")) == "normal"]
-        controls.append(self.install_button)
-        if str(self.cancel_button.cget("state")) == "normal":
-            controls.append(self.cancel_button)
-        if str(self.restart_button.cget("state")) == "normal":
-            controls.append(self.restart_button)
-        return controls
-
-    def focus_next(self, _event=None):
-        controls = self.focusables()
-        self.focus_index = (self.focus_index + 1) % len(controls)
-        controls[self.focus_index].focus_set()
+    def move(self, delta):
+        if self.page != "busy":
+            self.index = (self.index + delta) % len(self.rows)
+            if self.page == "catalog":
+                self.catalog_index = self.index
+                self.heading, self.detail = self.catalog_preview(self.index)
+            self.paint()
         return "break"
 
-    def focus_previous(self, _event=None):
-        controls = self.focusables()
-        self.focus_index = (self.focus_index - 1) % len(controls)
-        controls[self.focus_index].focus_set()
+    def activate(self, _event=None):
+        action = self.rows[self.index][2]
+        if action is not None:
+            action()
         return "break"
 
-    def bind_remote_activate(self, widget):
-        widget.bind("<Return>", lambda _event, target=widget: self.invoke_remote(target))
-        widget.bind("<KP_Enter>", lambda _event, target=widget: self.invoke_remote(target))
-
-    @staticmethod
-    def invoke_remote(widget):
-        if str(widget.cget("state")) == "normal":
-            widget.invoke()
+    def back(self, _event=None):
+        if self.page == "confirm" or (self.page == "result" and self.installed):
+            self.catalog()
+        elif self.page != "busy":
+            self.destroy()
         return "break"
 
-    def confirm_install(self):
-        if self.pending_install is not None:
-            self.start_install(self.pending_install)
-            return
-        selected = [app_id for app_id, variable in self.variables.items() if variable.get() and not self.installed.get(app_id)]
-        if not selected:
-            self.status.configure(text="Select an available app to install. Installed apps are already selected and cannot be removed here.", fg=AMBER)
-            return
-        self.pending_install = selected
-        names = ", ".join(title for app_id, title, _description in APPS if app_id in selected)
-        self.status.configure(text=f"Confirm install: {names}. This needs administrator authorization and cannot be canceled after it starts.", fg=AMBER)
-        self.install_button.configure(text="Confirm install")
-        self.cancel_button.configure(state="normal")
-        for control in self.controls:
-            control.configure(state="disabled")
-        self.cancel_button.focus_set()
+    def busy(self, activity, detail, work):
+        self.page = "busy"
+        self.show([(activity, "In progress", None)], 0, activity, detail, "Please wait")
+        threading.Thread(target=work, daemon=True).start()
+        self.after(125, self.poll)
 
-    def cancel_confirmation(self):
-        self.pending_install = None
-        self.install_button.configure(text="Install selected")
-        self.cancel_button.configure(state="disabled")
-        for index, (app_id, _title, _description) in enumerate(APPS):
-            self.controls[index].configure(state="disabled" if self.installed.get(app_id) else "normal")
-        self.status.configure(text="Installation canceled. Select apps, then choose Install selected.", fg=STONE)
-        self.install_button.focus_set()
+    def load_catalog(self):
+        def work():
+            try:
+                self.events.put(("catalog", read_installed_apps()))
+            except OPERATION_ERRORS as error:
+                self.events.put(("catalog_error", str(error)))
+        self.busy("Checking apps", "Reading what is installed on this TV.", work)
 
-    def start_install(self, selected):
-        self.pending_install = None
-        self.applying = True
-        self.cancel_button.configure(state="disabled")
-        self.install_button.configure(state="disabled", text="Installing…")
-        for control in self.controls:
-            control.configure(state="disabled")
-        self.status.configure(text="Starting authenticated installation…", fg=AMBER)
-        self.task_thread = threading.Thread(target=self.run_install, args=(selected,), daemon=True)
-        self.task_thread.start()
-        self.after(150, self.poll_install)
+    def install(self):
+        requested = tuple(app_id for app_id in APPS if app_id in self.selected)
+        self.busy("Installing apps", "Waiting for administrator authorization.", lambda: self.install_worker(requested))
 
-    def run_install(self, selected):
-        task = InstallTask(selected, self.output_queue)
-        success, message = task.run()
-        self.output_queue.put(("result", success, message))
+    def install_worker(self, requested):
+        installed, refreshed, errors = None, False, []
+        try:
+            task = InstallTask(requested, lambda stage, line: self.events.put(("progress", (stage, line))))
+            task.run()
+        except OPERATION_ERRORS as error:
+            errors.append(str(error))
+        try:
+            installed = read_installed_apps()
+            if not errors and any(not installed[app] for app in requested):
+                errors.append("An installer finished without making every selected app available.")
+            if any(installed[app] for app in requested):
+                replace_main_entries(Path.home() / ".config/flex-launcher/config.ini", installed)
+                refreshed = True
+        except OPERATION_ERRORS as error:
+            errors.append(f"Could not refresh app tiles: {error}")
+        self.events.put(("installed", (requested, installed, refreshed, errors)))
 
-    def poll_install(self):
-        result = None
+    def poll(self):
+        progress = None
         while True:
             try:
-                item = self.output_queue.get_nowait()
+                event, data = self.events.get_nowait()
             except queue.Empty:
                 break
-            if isinstance(item, tuple) and item[0] == "result":
-                result = item[1:]
-            else:
-                self.status.configure(text=str(item)[-1000:])
-        if result is None:
-            if self.applying:
-                self.after(150, self.poll_install)
-            return
-        success, message = result
-        self.applying = False
-        try:
-            self.installed = read_installed_apps()
-            replace_main_entries(Path.home() / ".config/flex-launcher/config.ini", self.installed)
-            self.restart_button.configure(state="normal")
-            message += "\nThe launcher menu was updated. Select Restart Flex Launcher to reload it."
-        except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-            success = False
-            message += f"\nPackages may be installed, but the launcher menu could not be refreshed: {error}"
-        self.status.configure(text=message, fg=MINT if success else CORAL)
-        self.install_button.configure(state="normal", text="Install selected")
-        self.cancel_button.configure(state="disabled")
-        for index, (app_id, _title, _description) in enumerate(APPS):
-            installed = self.installed.get(app_id, False)
-            self.controls[index].configure(state="disabled" if installed else "normal")
-            if installed:
-                self.variables[app_id].set(True)
+            if event == "progress":
+                progress = data
+            elif event == "catalog":
+                self.installed = data
+                self.catalog()
+                return
+            elif event == "catalog_error":
+                self.page = "result"
+                self.show(
+                    [("Try again", "", self.load_catalog), ("Close catalog", "", self.destroy)],
+                    0, "Catalog unavailable", preview_text(data, 155), "↑ ↓  Choose     OK  Select     Back  Close",
+                )
+                return
+            elif event == "installed":
+                self.install_result(*data)
+                return
+        if progress is not None:
+            stage, line = progress
+            detail = "The native build can take a long time." if stage == "Building LiMusic" else "Administrator authorization may be required."
+            self.show([(stage, "In progress", None)], 0, stage, f"{detail}\n\n{line}", "Please wait")
+        self.after(125, self.poll)
+
+    def install_result(self, requested, installed, refreshed, errors):
+        self.page = "result"
+        self.restart_ready |= refreshed
+        if installed is not None:
+            self.installed = installed
+            self.selected.difference_update(app for app, present in installed.items() if present)
+        bluetooth = "bluetooth" in requested and self.installed.get("bluetooth")
+        hint = "↑ ↓  Choose     OK  Select     Back  Catalog"
+        detail = preview_text(" ".join(errors), 155) if errors else "The selected apps are installed."
+        if bluetooth:
+            detail = "Restart the TV session to use Bluetooth audio.\n" + detail
+        rows = [("Back to catalog", "", self.catalog)]
+        if self.restart_ready:
+            rows.append(("Restart Flex Launcher", "Reload tiles", self.restart_launcher))
+        heading = "Installation needs attention" if errors else "Installation complete"
+        self.show(rows, 0, heading, detail, hint)
 
     def restart_launcher(self):
         pid = find_flex_launcher_ancestor()
-        if pid is None:
-            self.status.configure(text="Restart Flex Launcher manually to reload its app tiles.", fg=AMBER)
-            return
         try:
+            if pid is None:
+                raise RuntimeError("Close the catalog and restart Flex Launcher to reload its app tiles.")
             os.kill(pid, signal.SIGTERM)
+        except (OSError, RuntimeError) as error:
+            self.page = "result"
+            self.show(
+                [("Back to catalog", "", self.catalog), ("Close catalog", "", self.destroy)],
+                0, "Could not restart Flex", str(error), "↑ ↓  Choose     OK  Select     Back  Catalog",
+            )
+        else:
             self.destroy()
-        except OSError as error:
-            self.status.configure(text=f"Could not restart Flex Launcher: {error}", fg=CORAL)
 
 
 if __name__ == "__main__":
-    try:
-        app = AppStore()
-    except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
-        print(f"App Store could not start: {error}", file=sys.stderr)
-        raise SystemExit(1)
-    app.mainloop()
+    AppStore().mainloop()
 PYEOF
 chmod 755 /usr/local/bin/tv-app-store

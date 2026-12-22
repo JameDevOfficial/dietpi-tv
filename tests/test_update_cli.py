@@ -1,7 +1,9 @@
 import getpass
 import hashlib
+import json
 import pwd
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -25,7 +27,7 @@ VERIFY_PAYLOAD = re.search(
     r"(?ms)^verify_update_payload\(\) \{\n.*?^\}", INSTALLER_SOURCE
 )
 FORWARDING = re.search(
-    r'(?ms)^    local forwarded_args=.*?^    fi\n(?=    if \[\[ "\$LATEST_IS_PRERELEASE")',
+    r'(?ms)^    local forwarded_args=.*?^    fi\n(?=    printf .*Starting DietPi)',
     INSTALLER_SOURCE,
 )
 if (
@@ -48,6 +50,15 @@ class UpdateCliTests(unittest.TestCase):
             check=False,
         )
 
+    def updater_functions(self):
+        begin = INSTALLER_SOURCE.index("download_supports_session_preserving_update()")
+        end = INSTALLER_SOURCE.index("generate_diagnostic_report()")
+        return (
+            "set -o pipefail\n"
+            'err() { printf "[ERR] %s\\n" "$*" >&2; }\n'
+            + INSTALLER_SOURCE[begin:end]
+        )
+
     def test_installer_parses_in_app_and_session_preservation_flags(self):
         setup = (
             "NON_INTERACTIVE=false\n"
@@ -58,7 +69,7 @@ class UpdateCliTests(unittest.TestCase):
         report = (
             "printf '%s|%s|%s|%s|%s\\n' \"$UPDATE_REQUESTED\" "
             '"$IN_APP_UPDATE" "$PRESERVE_SESSION_SETTINGS" '
-            '"$SESSION_USER" "$USE_PRERELEASE"\n'
+            '"$SESSION_USER" "$WANTS_PRERELEASE"\n'
         )
         result = self.run_bash(
             setup + PARSER.group(0) + "\n" + report,
@@ -84,7 +95,8 @@ class UpdateCliTests(unittest.TestCase):
             "NON_INTERACTIVE=false\n"
             "IN_APP_UPDATE=false\n"
             "PRESERVE_SESSION_SETTINGS=false\n"
-            'SESSION_USER=""\n' + SESSION_USER_VALIDATOR.group(0) + "\n"
+            'SESSION_USER=""\n'
+            + SESSION_USER_VALIDATOR.group(0) + "\n" + self.updater_functions()
         )
         validation_script = (
             'err() { printf "[ERR] %s\\n" "$*" >&2; }\n'
@@ -97,6 +109,9 @@ class UpdateCliTests(unittest.TestCase):
             "--update",
             "--in-app-update",
             f"--session-user={username}",
+            "--checked-tag=nightly",
+            "--checked-version=2.0.0-nightly",
+            f"--checked-checksum={'a' * 64}",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("VALID", result.stdout)
@@ -110,6 +125,12 @@ class UpdateCliTests(unittest.TestCase):
         self.assertEqual(invalid_result.returncode, 2)
         self.assertIn("valid existing", invalid_result.stderr)
 
+        unpinned = self.run_bash(
+            valid_in_app, "--update", "--in-app-update", f"--session-user={username}"
+        )
+        self.assertEqual(unpinned.returncode, 2)
+        self.assertIn("successful channel check", unpinned.stderr)
+
         preserve_mode = setup + PARSER.group(0) + "\n" + validation_script
         preserve_result = self.run_bash(
             preserve_mode,
@@ -119,6 +140,27 @@ class UpdateCliTests(unittest.TestCase):
         )
         self.assertEqual(preserve_result.returncode, 0, preserve_result.stderr)
         self.assertIn("VALID", preserve_result.stdout)
+
+    def test_explicit_channel_flags_select_one_channel(self):
+        setup = (
+            "NON_INTERACTIVE=false IN_APP_UPDATE=false PRESERVE_SESSION_SETTINGS=false SESSION_USER=''\n"
+            + self.updater_functions() + PARSER.group(0) + "\n"
+            + VALIDATION.group(0) + '\nprintf "%s|%s\\n" "$UPDATE_CHANNEL" "$UPDATE_REQUESTED"\n'
+        )
+        for args, expected in (
+            (("--check-update",), "stable|false"),
+            (("--check-update", "--pre-release"), "pre-release|false"),
+            (("--check-update", "--nightly"), "nightly|false"),
+            (("--update-nightly",), "nightly|true"),
+        ):
+            with self.subTest(args=args):
+                result = self.run_bash(setup, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+
+        conflict = self.run_bash(setup, "--check-update", "--pre-release", "--nightly")
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("one channel at a time", conflict.stderr)
 
     def test_in_app_update_rejects_downloads_without_session_preservation_support(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -220,6 +262,105 @@ class UpdateCliTests(unittest.TestCase):
                 "--session-user=tv-user",
             ],
         )
+
+    def mock_release_api(self):
+        def release(tag, prerelease=True, body=""):
+            base = f"https://github.com/tv/setup/releases/download/{tag}"
+            return {
+                "tag_name": tag,
+                "prerelease": prerelease,
+                "body": body,
+                "assets": [
+                    {"name": name, "browser_download_url": f"{base}/{name}"}
+                    for name in ("install.sh", "install.sh.sha256")
+                ],
+            }
+
+        nightly = release("nightly", body="Installer version: 2.0.0-nightly.7")
+        prereleases = [nightly, release("v1.9.0-rc.3"), release("v1.8.0", False)]
+        return (
+            f"nightly_json={shlex.quote(json.dumps(nightly))}\n"
+            f"prerelease_json={shlex.quote(json.dumps(prereleases))}\n"
+            """
+curl() {
+    case "$*" in
+        */releases/latest) printf '{}\\n%s' "${STABLE_HTTP_STATUS:-404}" ;;
+        */releases/tags/nightly) printf '%s\\n200' "$nightly_json" ;;
+        */releases\\?per_page=100) printf '%s\\n200' "$prerelease_json" ;;
+        */install.sh.sha256) printf '%064d  install.sh\\n' 0 ;;
+        *) printf 'Unexpected curl call: %s\\n' "$*" >&2; return 1 ;;
+    esac
+}
+"""
+        )
+
+    def test_channels_do_not_fall_back_and_only_available_results_include_a_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            version_dir = Path(directory)
+            (version_dir / "VERSION").write_text("1.9.0-rc.3\n")
+            script = (
+                self.updater_functions() + self.mock_release_api()
+                + f"VERSION_DIR={shlex.quote(directory)}\n"
+                + 'UPDATE_CHANNEL="$1"\nCHECK_DETAILS="$2"\ncheck_for_update tv/setup\n'
+            )
+            stable = self.run_bash(script, "stable", "false")
+            unavailable = self.run_bash(script, "stable", "true")
+            prerelease = self.run_bash(script, "pre-release", "true")
+            nightly = self.run_bash(script, "nightly", "true")
+            rate_limited = self.run_bash("STABLE_HTTP_STATUS=403\n" + script, "stable", "true")
+        self.assertEqual(stable.returncode, 0, stable.stderr)
+        self.assertIn("No stable release", stable.stdout)
+        self.assertIn("--nightly", stable.stdout)
+        self.assertEqual(unavailable.stdout.strip(), "unavailable\t1.9.0-rc.3")
+        self.assertEqual(prerelease.stdout.strip(), "current\t1.9.0-rc.3\t1.9.0-rc.3")
+        self.assertEqual(
+            nightly.stdout.strip(),
+            f"available\t1.9.0-rc.3\t2.0.0-nightly.7\tnightly\t{'0' * 64}",
+        )
+        self.assertEqual(rate_limited.returncode, 1)
+        self.assertIn("HTTP 403", rate_limited.stderr)
+        self.assertNotIn("No stable", rate_limited.stderr)
+
+    def test_rolling_version_change_is_refused_before_download_or_provisioning(self):
+        result = self.run_bash(
+            self.updater_functions() + self.mock_release_api()
+            + """
+UPDATE_CHANNEL=nightly
+IN_APP_UPDATE=true
+CHECKED_TAG=nightly
+CHECKED_VERSION=2.0.0-nightly.6
+update_installer tv/setup
+"""
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("changed to 2.0.0-nightly.7", result.stderr)
+        self.assertNotIn("Downloading", result.stdout)
+        self.assertNotIn("Unexpected curl call", result.stderr)
+
+    def test_payload_requires_both_the_checked_checksum_and_embedded_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            installer = Path(directory) / "install.sh"
+            checksum = Path(directory) / "install.sh.sha256"
+            payload = (
+                '# BEGIN BUILT VERSION\nINSTALLER_VERSION="2.0.0-nightly.7"\n'
+                '# END BUILT VERSION\nIN_APP_UPDATE_CAPABILITY="preserve-session-v1"\n'
+            )
+            installer.write_text(payload)
+            digest = hashlib.sha256(payload.encode()).hexdigest()
+            checksum.write_text(f"{digest}  install.sh\n")
+            script = (
+                self.updater_functions()
+                + 'LATEST_TAG=nightly LATEST_VERSION=2.0.0-nightly.7 IN_APP_UPDATE=true\n'
+                + 'CHECKED_VERSION="$3" CHECKED_CHECKSUM="$4"\nverify_update_payload "$1" "$2"\n'
+            )
+            passed = self.run_bash(script, str(installer), str(checksum), "2.0.0-nightly.7", digest)
+            changed = self.run_bash(script, str(installer), str(checksum), "2.0.0-nightly.7", "0" * 64)
+            mismatched = self.run_bash(script, str(installer), str(checksum), "2.0.0-nightly.6", digest)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertEqual(changed.returncode, 1)
+        self.assertIn("checked installer has changed", changed.stderr)
+        self.assertEqual(mismatched.returncode, 1)
+        self.assertIn("does not match the checked version", mismatched.stderr)
 
 
 if __name__ == "__main__":

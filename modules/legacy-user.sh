@@ -1,7 +1,3 @@
-# Clean up any leftover LiMusic files from earlier runs
-dpkg --purge limusic limusic:amd64 2>/dev/null || true
-rm -rf /opt/limusic /usr/local/bin/launch-limusic
-
 # --- 1. Configuration ---
 if [[ "${PRESERVE_SESSION_SETTINGS:-false}" == "true" ]]; then
     DEFAULT_USER="$SESSION_USER"

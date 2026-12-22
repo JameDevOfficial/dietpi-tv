@@ -15,7 +15,7 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
-from tv_ui import AMBER, BG_CANVAS, BG_CARD, BG_FOCUS, BORDER_SUB, IVORY, STONE
+FOCUS, BG_CANVAS, BORDER_SUB, IVORY, STONE = "#F5FAFF", "#091323", "#304663", "#F5FAFF", "#B4C6DF"
 
 TITLE = "TV Control Overlay"
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
@@ -195,15 +195,18 @@ def nanoleaf_request(payload):
 
 class ControlOverlay(tk.Tk):
     def __init__(self):
+        active = command(["xdotool", "getactivewindow"], timeout=1)
         super().__init__()
+        self.withdraw()
         self.title(TITLE)
         self.configure(bg=BG_CANVAS)
         self.attributes("-topmost", True)
         self.bind("<Alt-F4>", lambda _event: self.close())
+        self.bind("<Tab>", self.navigate_tab)
+        self.bind("<ISO_Left_Tab>", self.navigate_tab)
         self.bind_all("<KeyPress>", self.on_key)
         self.protocol("WM_DELETE_WINDOW", self.close)
 
-        active = command(["xdotool", "getactivewindow"], timeout=1)
         try:
             self.target_window = int(active.stdout.strip()) if active and active.returncode == 0 else 0
         except ValueError:
@@ -221,44 +224,28 @@ class ControlOverlay(tk.Tk):
         self.led_mode = "unknown"
         self.led_brightness = 0
         self.led_connected = False
-        self.bass_available = self.has_bass_control()
+        import tv_audio
+        self.audio = tv_audio
+        self.control_index = 0
         self.closing = False
         self.cpu_snapshot = read_cpu_counters()
 
         self.screen_width = self.winfo_screenwidth()
         self.screen_height = self.winfo_screenheight()
-        self.panel_height = max(1, min(500, self.screen_height - 20))
-        self.geometry(f"{self.screen_width}x{self.panel_height}+0+{self.screen_height - self.panel_height}")
-
-        self.panel = tk.Frame(self, bg=BG_CANVAS, padx=36, pady=12)
+        self.panel = tk.Frame(self, bg=BG_CANVAS)
         self.panel.pack(fill="both", expand=True)
-        self.header = tk.Frame(self.panel, bg=BG_CANVAS)
-        self.header.pack(fill="x", pady=(0, 8))
-        title_block = tk.Frame(self.header, bg=BG_CANVAS)
-        title_block.pack(side="left")
-        tk.Label(title_block, text="FLEXOS  /  QUICK SETTINGS", font=("DejaVu Sans", 10, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
-        self.page_title = tk.Label(title_block, text="Quick controls", font=("DejaVu Sans", 21, "bold"), fg=IVORY, bg=BG_CANVAS)
-        self.page_title.pack(anchor="w", pady=(1, 0))
-        self.status = tk.Label(self.header, text="", font=("DejaVu Sans", 11), fg=STONE, bg=BG_CANVAS, anchor="e", justify="right")
-        self.status.pack(side="right", padx=(18, 0))
-        self.resource_stats = tk.Label(
-            self.panel,
-            text=format_resource_stats(None, None, None),
-            font=("DejaVu Sans", 10),
-            fg=STONE,
-            bg=BG_CARD,
-            anchor="w",
-            padx=12,
-            pady=4,
-        )
-        self.resource_stats.pack(fill="x", pady=(0, 8))
+        self.page_title = tk.Label(self.panel, text="On-screen keyboard", font=("DejaVu Sans", 24, "bold"),
+                                   fg=IVORY, bg=BG_CANVAS, anchor="w")
+        self.message = tk.StringVar(master=self)
+        self.status = tk.Label(self.panel, textvariable=self.message, font=("DejaVu Sans", 14),
+                               fg="#80E8DA", bg=BG_CANVAS, anchor="w")
+        self.stats = format_resource_stats(None, None, None)
         self.content = tk.Frame(self.panel, bg=BG_CANVAS)
-        self.content.pack(fill="both", expand=True)
-        self.footer = tk.Label(self.panel, text="GREEN / BACK  Close     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Select", font=("DejaVu Sans", 10, "bold"), fg=STONE, bg=BG_CANVAS, anchor="w")
-        self.footer.pack(fill="x", pady=(5, 0))
+        self.footer = tk.Label(self.panel, font=("DejaVu Sans", 13), fg=STONE, bg=BG_CANVAS, anchor="w")
 
         self.refresh_status()
         self.show_controls()
+        self.deiconify()
         self.after(120, self.raise_overlay)
         self.after(4000, self.poll_status)
         self.after(1000, self.poll_resource_stats)
@@ -267,11 +254,6 @@ class ControlOverlay(tk.Tk):
         except OSError:
             pass
 
-    @staticmethod
-    def has_bass_control():
-        result = command(["amixer", "sget", "Bass"])
-        return bool(result and result.returncode == 0 and "Invalid" not in result.stdout)
-
     def raise_overlay(self):
         if self.closing:
             return
@@ -279,7 +261,9 @@ class ControlOverlay(tk.Tk):
         self.lift()
         window = command(["xdotool", "search", "--onlyvisible", "--name", f"^{TITLE}$"], timeout=1)
         if window and window.returncode == 0 and window.stdout.strip():
-            command(["wmctrl", "-ia", window.stdout.strip().splitlines()[-1]], timeout=1)
+            window_id = window.stdout.splitlines()[-1].strip()
+            if window_id.isdecimal():
+                command(["wmctrl", "-ia", hex(int(window_id))], timeout=1)
         self.focus_force()
         self.focus_selected()
 
@@ -293,10 +277,10 @@ class ControlOverlay(tk.Tk):
             for c, button in enumerate(buttons):
                 focused = r == self.focus_row and c == self.focus_col
                 button.configure(
-                    bg=AMBER if focused else "#22242C",
+                    bg=FOCUS if focused else "#172A43",
                     fg=BG_CANVAS if focused else IVORY,
-                    highlightbackground=AMBER if focused else "#3B3E49",
-                    highlightcolor=AMBER if focused else BORDER_SUB,
+                    highlightbackground=FOCUS if focused else BORDER_SUB,
+                    highlightcolor=FOCUS if focused else BORDER_SUB,
                     relief="solid" if focused else "flat",
                 )
         try:
@@ -317,13 +301,13 @@ class ControlOverlay(tk.Tk):
             text=label,
             command=action,
             font=("DejaVu Sans", font_size, "bold"),
-            bg="#22242C",
+            bg="#172A43",
             fg=IVORY,
-            activebackground=AMBER,
+            activebackground=FOCUS,
             activeforeground=BG_CANVAS,
             highlightthickness=2,
-            highlightbackground="#3B3E49",
-            highlightcolor=AMBER,
+            highlightbackground=BORDER_SUB,
+            highlightcolor=FOCUS,
             bd=0,
             relief="flat",
             wraplength=max(90, int(self.screen_width / 10)),
@@ -335,6 +319,7 @@ class ControlOverlay(tk.Tk):
         for direction in ("Up", "Down", "Left", "Right"):
             button.bind(f"<{direction}>", lambda _event, value=direction: self.navigate_event(value))
         button.bind("<Tab>", self.navigate_tab)
+        button.bind("<ISO_Left_Tab>", self.navigate_tab)
         return button
 
     def activate_button(self, button):
@@ -346,7 +331,12 @@ class ControlOverlay(tk.Tk):
         return "break"
 
     def navigate_tab(self, event):
-        self.move_focus("Left" if event.state & 1 else "Right")
+        step = -1 if event.state & 1 or event.keysym == "ISO_Left_Tab" else 1
+        if self.keyboard_mode:
+            keys = [(row, col) for row, buttons in enumerate(self.button_rows) for col in range(len(buttons))]
+            self.set_focus(*keys[(keys.index((self.focus_row, self.focus_col)) + step) % len(keys)])
+        else:
+            self.move_focus("Up" if step < 0 else "Down")
         return "break"
 
     def set_focus(self, row, col):
@@ -359,75 +349,35 @@ class ControlOverlay(tk.Tk):
         self.button_rows = []
 
     def resize_panel(self, height):
-        self.panel_height = max(1, min(height, self.screen_height - 20))
-        self.geometry(f"{self.screen_width}x{self.panel_height}+0+{self.screen_height - self.panel_height}")
+        margin = round(self.screen_width * .035)
+        height = min(height, self.screen_height - margin)
+        self.geometry(f"{self.screen_width-margin*2}x{height}+{margin}+{self.screen_height-height-margin//2}")
+
+    def set_status(self, text):
+        self.message.set(text)
+        self.update_control_labels()
 
     def show_controls(self):
-        self.resize_panel(500)
+        from tv_surface import Deck
         self.keyboard_mode = False
-        self.page_title.configure(text="Quick controls")
-        self.footer.configure(text="GREEN / BACK  Close     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Select")
         self.clear_content()
-        self.control_buttons = {}
-        card_row = tk.Frame(self.content, bg=BG_CANVAS)
-        card_row.pack(fill="both", expand=True, pady=(0, 6))
-        groups = [
-            ("SOUND", "SYSTEM OUTPUT", [
-                ("volume_down", f"−\n{self.volume}%", lambda: self.change_volume(-5)),
-                ("volume_up", f"+\n{self.volume}%", lambda: self.change_volume(5)),
-                ("mute", "Unmute" if self.muted else "Mute", self.toggle_mute),
-            ]),
-            ("AMBIENT LIGHTS", "NANOLEAF", [
-                ("led_down", f"Brightness −\n{self.led_brightness}%", lambda: self.change_led_brightness(-5)),
-                ("led_up", f"Brightness +\n{self.led_brightness}%", lambda: self.change_led_brightness(5)),
-                ("led_mode", "Turn lights on" if self.led_mode == "off" else "Lights off", self.toggle_leds),
-            ]),
-            ("DISPLAY", "CLIENT ZOOM", [
-                ("zoom_down", "Zoom out", lambda: self.zoom("ctrl+minus")),
-                ("zoom_up", "Zoom in", lambda: self.zoom("ctrl+plus")),
-                ("zoom_reset", "Reset zoom", lambda: self.zoom("ctrl+0")),
-            ]),
-        ]
-        if self.bass_available:
-            groups.append(("BASS", "ALSA SUBWOOFER CONTROL", [
-                ("bass_down", "Bass −", lambda: self.change_bass(-5)),
-                ("bass_up", "Bass +", lambda: self.change_bass(5)),
-            ]))
-
-        button_rows = [[], [], []]
-        for group_index, (heading, detail, controls) in enumerate(groups):
-            card_row.grid_columnconfigure(group_index, weight=1, uniform="control-card")
-            card = tk.Frame(card_row, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_SUB, padx=10, pady=8)
-            card.grid(row=0, column=group_index, sticky="nsew", padx=5, pady=2)
-            tk.Label(card, text=heading, font=("DejaVu Sans", 10, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
-            tk.Label(card, text=detail, font=("DejaVu Sans", 9), fg=STONE, bg=BG_CARD).pack(anchor="w", pady=(1, 5))
-            control_row = tk.Frame(card, bg=BG_CARD)
-            control_row.pack(fill="both", expand=True)
-            for control_index, (name, label, action) in enumerate(controls):
-                control_row.grid_rowconfigure(control_index, weight=1, uniform=f"card-{group_index}")
-                button = self.make_button(control_row, label, action, control_index, group_index, font_size=15)
-                button.grid(row=control_index, column=0, sticky="nsew", padx=2, pady=2, ipady=3)
-                button_rows[control_index].append(button)
-                self.control_buttons[name] = button
-
-        action_frame = tk.Frame(self.content, bg=BG_CANVAS)
-        action_frame.pack(fill="x")
-        actions = [
-            ("Type · On-screen keyboard", self.show_keyboard),
-            ("Open audio mixer", self.open_audio_settings),
-            ("Hide to launcher", self.hide_app),
-            ("Restart app", self.restart_app),
-            ("Done", self.close),
-        ]
-        action_row = []
-        for col, (label, action) in enumerate(actions):
-            action_frame.grid_columnconfigure(col, weight=1, uniform="app-actions")
-            button = self.make_button(action_frame, label, action, 3, col, font_size=12)
-            button.grid(row=0, column=col, sticky="nsew", padx=3, pady=2, ipady=2)
-            action_row.append(button)
-        button_rows.append(action_row)
-        self.set_button_rows(button_rows)
-        self.refresh_status()
+        self.content.pack_forget()
+        self.footer.pack_forget()
+        self.page_title.pack_forget()
+        self.status.pack_forget()
+        self.content.pack(fill="both", expand=True)
+        self.message.set("")
+        w = min(560, round(self.screen_height*.54))
+        h = round(self.screen_height*.89)
+        self.geometry(f"{w}x{h}+{self.screen_width-w-int(self.screen_width*.035)}+{(self.screen_height-h)//2}")
+        self.deck = Deck(self.content, "Quick Controls", compact=True)
+        self.actions = [
+            (lambda d: self.change_volume(d*5), self.toggle_mute),
+            (self.change_bass, lambda: self.change_bass(-self.audio.settings()["bass"])),
+            (lambda d: self.change_led_brightness(d*5), self.toggle_leds),
+            (lambda d: self.zoom("ctrl+plus" if d>0 else "ctrl+minus"), lambda: self.zoom("ctrl+0")),
+            (None, self.show_keyboard), (None, self.open_audio_settings),
+            (None, self.hide_app), (None, self.restart_app), (None, self.close)]
         self.update_control_labels()
 
     def open_audio_settings(self):
@@ -455,25 +405,34 @@ class ControlOverlay(tk.Tk):
         if self.symbol_mode:
             fourth = list("zxcvbnm" if not self.shift_mode else "ZXCVBNM")
         fourth_row = [("Shift", "shift")] + [(char, char) for char in fourth] + [(".", "."), ("/", "/")]
-        fifth = [("ABC" if self.symbol_mode else "SYM", "symbols"), (":", ":"), ("@", "@"), ("-", "-"), ("_", "_"), ("?", "?"), ("Backspace", "BackSpace")]
+        fifth = [("ABC" if self.symbol_mode else "SYM", "symbols"), (":", ":"), ("@", "@"), ("-", "-"),
+                 ("_", "_"), ("?", "?"), (",", ","), ("Backspace", "BackSpace")]
         sixth = [("Tab", "Tab"), ("Space", "space"), ("Enter", "Return"), ("Hide Keyboard", "hide")]
         rows = [[(char, char) for char in row] for row in chars]
         rows.extend([fourth_row, fifth, sixth])
         return rows
 
     def show_keyboard(self, reset_layout=True):
-        self.resize_panel(720)
+        self.resize_panel(round(self.screen_height * .63))
         self.keyboard_mode = True
-        self.page_title.configure(text="On-screen keyboard")
+        self.content.pack_forget()
+        self.page_title.pack(fill="x", padx=24, pady=(18, 12))
+        self.footer.pack(side="bottom", fill="x", padx=24, pady=(0, 14))
+        self.status.pack(side="bottom", fill="x", padx=24, pady=(4, 9))
+        self.content.pack(fill="both", expand=True, padx=20)
         self.footer.configure(text="GREEN  Close overlay     •     BACK  Return to controls     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Type")
         if reset_layout:
             self.symbol_mode = False
             self.shift_mode = False
         self.clear_content()
         rows = []
+        self.content.grid_columnconfigure(0, weight=1)
         for row_idx, entries in enumerate(self.keyboard_rows()):
             row_frame = tk.Frame(self.content, bg=BG_CANVAS)
-            row_frame.pack(fill="both", expand=True)
+            self.content.grid_rowconfigure(row_idx, weight=1, uniform="keyboard")
+            row_frame.grid(row=row_idx, column=0, sticky="nsew")
+            row_frame.grid_propagate(False)
+            row_frame.grid_rowconfigure(0, weight=1)
             row_buttons = []
             for col_idx, (label, value) in enumerate(entries):
                 row_frame.grid_columnconfigure(col_idx, weight=1, uniform=f"keyboard-{row_idx}")
@@ -483,14 +442,16 @@ class ControlOverlay(tk.Tk):
                     lambda item=value: self.press_keyboard_key(item),
                     row_idx,
                     col_idx,
-                    font_size=18 if len(label) < 8 else 14,
+                    font_size=(18 if len(label) < 8 else 14) if self.screen_height >= 900
+                    else (15 if len(label) < 8 else 12),
                 )
-                button.grid(row=0, column=col_idx, sticky="nsew", padx=4, pady=3, ipady=3)
+                button.grid(row=0, column=col_idx, sticky="nsew", padx=4, pady=5)
                 row_buttons.append(button)
             rows.append(row_buttons)
         self.focus_row, self.focus_col = 0, 0
         self.set_button_rows(rows)
-        self.status.configure(text="Select a text field in the app first; keys are sent to that app")
+        if reset_layout:
+            self.set_status("Keys go to the text field that was active in the app")
 
     def press_keyboard_key(self, value):
         if value == "shift":
@@ -514,7 +475,7 @@ class ControlOverlay(tk.Tk):
         self.send_key_to_app(value)
         if self.shift_mode:
             self.shift_mode = False
-            self.after(150, self.refresh_keyboard_labels)
+            self.refresh_keyboard_labels()
 
     def refresh_keyboard_labels(self):
         if not self.keyboard_mode:
@@ -535,11 +496,12 @@ class ControlOverlay(tk.Tk):
         if key in ("Up", "Down", "Left", "Right"):
             self.move_focus(key)
             return "break"
-        if key == "Tab":
-            self.move_focus("Left" if event.state & 1 else "Right")
-            return "break"
+        if key in ("Tab", "ISO_Left_Tab"):
+            return self.navigate_tab(event)
         if key in ("Return", "KP_Enter"):
-            if self.button_rows:
+            if not self.keyboard_mode:
+                self.actions[self.control_index][1]()
+            elif self.button_rows:
                 try:
                     self.button_rows[self.focus_row][self.focus_col].invoke()
                 except (IndexError, tk.TclError):
@@ -547,7 +509,7 @@ class ControlOverlay(tk.Tk):
             return "break"
         if self.keyboard_mode:
             if key in ("BackSpace", "Delete"):
-                self.send_key_to_app("BackSpace")
+                self.send_key_to_app(key)
                 return "break"
             if key == "space":
                 self.send_key_to_app("space")
@@ -557,6 +519,16 @@ class ControlOverlay(tk.Tk):
                 return "break"
 
     def move_focus(self, direction):
+        if not self.keyboard_mode:
+            if direction in ("Up", "Down"):
+                self.control_index = (self.control_index + (1 if direction == "Down" else -1)) % len(self.actions)
+                self.message.set("")
+            else:
+                adjust = self.actions[self.control_index][0]
+                if adjust:
+                    adjust(1 if direction == "Right" else -1)
+            self.update_control_labels()
+            return
         if not self.button_rows:
             return
         row = self.focus_row
@@ -565,20 +537,18 @@ class ControlOverlay(tk.Tk):
             col = (col - 1) % len(self.button_rows[row])
         elif direction == "Right":
             col = (col + 1) % len(self.button_rows[row])
-        elif direction == "Up":
-            row = (row - 1) % len(self.button_rows)
-            col = min(col, len(self.button_rows[row]) - 1)
         else:
-            row = (row + 1) % len(self.button_rows)
-            col = min(col, len(self.button_rows[row]) - 1)
+            position = (col + .5) / len(self.button_rows[row])
+            row = (row + (1 if direction == "Down" else -1)) % len(self.button_rows)
+            col = int(position * len(self.button_rows[row]))
         self.set_focus(row, col)
 
     def send_key_to_app(self, key):
         if not self.app_kind:
-            self.status.configure(text="Launch a supported media app to use keyboard/zoom controls")
+            self.set_status("Open a media app to use the keyboard or zoom")
             return
         if not self.target_window:
-            self.status.configure(text="No app window was active when the overlay opened")
+            self.set_status("No app window was active when the overlay opened")
             return
         keysyms = {
             ".": "period", "/": "slash", ":": "colon", "@": "at",
@@ -589,40 +559,39 @@ class ControlOverlay(tk.Tk):
             '"': "quotedbl", "+": "plus", "=": "equal", "!": "exclam",
             "#": "numbersign", "$": "dollar", "%": "percent", "^": "asciicircum",
             "&": "ampersand", "*": "asterisk", "(": "parenleft", ")": "parenright",
+            ",": "comma",
         }
         xkey = keysyms.get(key, key)
-        if command(["wmctrl", "-ia", str(self.target_window)]) is None:
-            self.status.configure(text="Could not focus the app window")
+        active = command(["xdotool", "windowactivate", "--sync", str(self.target_window)], timeout=1)
+        if not active or active.returncode != 0:
+            self.set_status("Could not focus the app window")
             return
         result = command(["xdotool", "key", "--clearmodifiers", xkey], timeout=1)
         if result is None or result.returncode != 0:
-            self.status.configure(text=f"Could not send key: {key}")
-        self.after(100, self.raise_overlay)
+            self.set_status(f"Could not send key: {key}")
+        self.raise_overlay()
+
+    def refresh_volume(self):
+        self.sink = self.audio.volume_sink()
+        volume = command(["pactl", "get-sink-volume", self.sink])
+        mute = command(["pactl", "get-sink-mute", self.sink])
+        self.channel_volumes = []
+        if volume and volume.returncode == 0:
+            self.channel_volumes = [int(value) for value in re.findall(r"/\s*(\d+)%", volume.stdout)]
+            self.volume = max(self.channel_volumes, default=0)
+        if mute and mute.returncode == 0:
+            self.muted = "yes" in mute.stdout.lower()
 
     def refresh_status(self):
-        volume = command(["pactl", "get-sink-volume", "@DEFAULT_SINK@"])
-        mute = command(["pactl", "get-sink-mute", "@DEFAULT_SINK@"])
-        if volume and volume.returncode == 0:
-            match = re.search(r"/\s*(\d+)%", volume.stdout)
-            if match:
-                self.volume = int(match.group(1))
-        self.muted = bool(mute and "yes" in mute.stdout.lower())
-        status_parts = ["Muted" if self.muted else f"Volume {self.volume}%"]
-        if self.bass_available:
-            status_parts.append("Bass control available")
+        self.refresh_volume()
         leds = nanoleaf_request({"cmd": "get_status"})
         if leds.get("ok"):
             config = leds.get("config", {})
             self.led_connected = bool(leds.get("connected"))
             self.led_mode = str(config.get("mode", "unknown"))
             self.led_brightness = int(float(config.get("max_brightness", 0)))
-            status_parts.append(f"LEDs {self.led_mode} {self.led_brightness}%" if self.led_connected else "LED controller disconnected")
         else:
             self.led_connected = False
-            status_parts.append("LED status unavailable")
-        if self.app_kind:
-            status_parts.append(self.app_kind.capitalize())
-        self.status.configure(text="  •  ".join(status_parts))
 
     def poll_status(self):
         if self.closing:
@@ -638,48 +607,40 @@ class ControlOverlay(tk.Tk):
         current_cpu = read_cpu_counters()
         cpu_percent = calculate_cpu_percent(self.cpu_snapshot, current_cpu)
         self.cpu_snapshot = current_cpu
-        self.resource_stats.configure(
-            text=format_resource_stats(
-                cpu_percent,
-                read_memory_usage(),
-                read_soc_temperature(),
-            )
-        )
+        self.stats = format_resource_stats(cpu_percent, read_memory_usage(), read_soc_temperature())
+        self.update_control_labels()
         self.after(10000, self.poll_resource_stats)
 
     def update_control_labels(self):
-        if self.keyboard_mode or not hasattr(self, "control_buttons"):
+        if self.keyboard_mode or self.closing:
             return
-        labels = {
-            "volume_down": f"−\n{self.volume}%",
-            "volume_up": f"+\n{self.volume}%",
-            "mute": "Unmute" if self.muted else "Mute",
-            "led_down": f"Brightness −\n{self.led_brightness}%",
-            "led_up": f"Brightness +\n{self.led_brightness}%",
-            "led_mode": ("Turn lights on" if self.led_mode == "off" else "Lights off") if self.led_connected else "Unavailable",
-        }
-        for name, label in labels.items():
-            button = self.control_buttons.get(name)
-            if button is not None:
-                try:
-                    button.configure(text=label)
-                except tk.TclError:
-                    pass
+        bass = self.audio.settings()["bass"]
+        rows = [
+            ("Volume", "Muted" if self.muted else f"{self.volume}%", self.volume/100),
+            ("Bass", f"{bass:+d} dB", (bass+12)/18),
+            ("Lights", f"{self.led_brightness}%" if self.led_mode != "off" else "Off", self.led_brightness/100)
+            if self.led_connected else ("Lights", "Offline"),
+            ("Zoom", "−    /    +"), ("Keyboard", "›"), ("Sound settings", "›"),
+            ("Hide app", "›"), ("Restart app", "›"), ("Done", "")]
+        hints = ["OK   Mute", "OK   Reset", "OK   Toggle", "OK   Reset"]
+        hint = "← →  Adjust      •      " + hints[self.control_index] if self.control_index < 4 else "OK   Select"
+        self.deck.show(rows, self.control_index, time.strftime("%H:%M"), self.stats, hint, self.message.get())
 
     def change_volume(self, step):
         new_value = max(0, min(100, self.volume + step))
-        command(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{new_value}%"])
-        self.refresh_status()
+        levels = [round(new_value * value / self.volume) for value in self.channel_volumes] if self.volume else [new_value]
+        command(["pactl", "set-sink-volume", self.sink, *(f"{value}%" for value in levels)])
+        self.refresh_volume()
         self.update_control_labels()
 
     def toggle_mute(self):
-        command(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
-        self.refresh_status()
+        command(["pactl", "set-sink-mute", self.sink, "toggle"])
+        self.refresh_volume()
         self.update_control_labels()
 
     def change_led_brightness(self, step):
         if not self.led_connected:
-            self.status.configure(text="Nanoleaf controller is not connected")
+            self.set_status("Nanoleaf controller is not connected")
             return
         value = max(20, min(100, self.led_brightness + step))
         response = nanoleaf_request({"cmd": "update", "patch": {"max_brightness": value}})
@@ -687,11 +648,11 @@ class ControlOverlay(tk.Tk):
             self.refresh_status()
             self.update_control_labels()
         else:
-            self.status.configure(text="Could not update LED brightness")
+            self.set_status("Could not update LED brightness")
 
     def toggle_leds(self):
         if not self.led_connected:
-            self.status.configure(text="Nanoleaf controller is not connected")
+            self.set_status("Nanoleaf controller is not connected")
             return
         next_mode = "mirror" if self.led_mode == "off" else "off"
         response = nanoleaf_request({"cmd": "update", "patch": {"mode": next_mode}})
@@ -699,12 +660,14 @@ class ControlOverlay(tk.Tk):
             self.refresh_status()
             self.update_control_labels()
         else:
-            self.status.configure(text="Could not update LED mode")
+            self.set_status("Could not update LED mode")
 
     def change_bass(self, step):
-        if self.bass_available:
-            command(["amixer", "sset", "Bass", f"{abs(step)}%{'+' if step > 0 else '-'}"])
-            self.refresh_status()
+        if not self.audio.adjust("bass", step):
+            self.set_status("Sound filter offline · restart TV session")
+        else:
+            self.message.set("")
+        self.update_control_labels()
 
     def zoom(self, key):
         self.send_key_to_app(key)
@@ -714,9 +677,10 @@ class ControlOverlay(tk.Tk):
             self.close()
             return
         if self.target_window:
-            result = command(["wmctrl", "-ir", str(self.target_window), "-b", "add,hidden"])
+            result = command(["xdotool", "windowminimize", str(self.target_window)])
             if result is None or result.returncode != 0:
-                command(["xdotool", "windowminimize", str(self.target_window)])
+                self.set_status("Could not hide the app window")
+                return
         self.close(restore_app=False)
         result = command(["wmctrl", "-l"])
         if result:
@@ -728,11 +692,11 @@ class ControlOverlay(tk.Tk):
 
     def restart_app(self):
         kind, pid = read_app_state()
-        if kind not in ("fladder", "youtube", "limusic") or pid <= 0 or not self.target_window:
-            self.status.configure(text="No tracked media app to restart")
+        if kind not in ("fladder", "youtube", "limusic", "vlc") or pid <= 0 or not self.target_window:
+            self.set_status("No tracked media app to restart")
             return
-        command(["wmctrl", "-ic", str(self.target_window)])
-        self.status.configure(text="Closing app cleanly before restart…")
+        command(["wmctrl", "-ic", hex(self.target_window)])
+        self.set_status("Closing app cleanly before restart…")
         self.restart_deadline = time.monotonic() + 10
         self.wait_for_app_exit(kind, pid, kind)
 
@@ -745,7 +709,7 @@ class ControlOverlay(tk.Tk):
             still_running = False
         if still_running:
             if time.monotonic() >= self.restart_deadline:
-                self.status.configure(text="App did not close; restart was cancelled")
+                self.set_status("App did not close; restart was cancelled")
                 return
             self.after(200, lambda: self.wait_for_app_exit(old_kind, old_pid, launch_kind))
             return
@@ -753,12 +717,13 @@ class ControlOverlay(tk.Tk):
             "fladder": "/usr/local/bin/launch-fladder",
             "youtube": "/usr/local/bin/launch-youtube",
             "limusic": "/usr/local/bin/launch-limusic",
+            "vlc": "/usr/local/bin/launch-vlc",
         }
         executable = executables[launch_kind]
         try:
             subprocess.Popen([executable], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as error:
-            self.status.configure(text=f"Could not restart app: {error}")
+            self.set_status(f"Could not restart app: {error}")
             return
         self.close(restore_app=False)
 
@@ -776,7 +741,7 @@ class ControlOverlay(tk.Tk):
             pass
         self.destroy()
         if restore_app and self.target_window:
-            command(["wmctrl", "-ia", str(self.target_window)])
+            command(["wmctrl", "-ia", hex(self.target_window)])
 
 
 if __name__ == "__main__":

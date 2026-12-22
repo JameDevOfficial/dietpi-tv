@@ -1,0 +1,431 @@
+# Shared TV layout. The legacy tv_ui module remains available for the LED studio.
+cat > /usr/local/lib/tv_surface.py << 'PYEOF'
+import tkinter as tk
+from PIL import Image, ImageTk
+from tv_ui import draw_rounded_rect
+
+INK = "#091323"
+TEXT = "#F5FAFF"
+DIM = "#B4C6DF"
+FOCUS = "#F5FAFF"
+SURFACE = "#172A43"
+ACCENT = "#80E8DA"
+
+
+class Deck(tk.Canvas):
+    """One linear remote focus order, with a contextual preview on the left."""
+    def __init__(self, parent, title, compact=False):
+        super().__init__(parent, bg=INK, highlightthickness=0, borderwidth=0)
+        self.pack(fill="both", expand=True)
+        self.title = title
+        self.compact = compact
+        self.rows = []
+        self.bind("<Configure>", self.paint)
+
+    def show(self, rows, index, heading="", detail="", hint="↑ ↓   Browse      OK   Select      Back   Close",
+             notice=""):
+        self.rows, self.index = rows, index
+        self.heading, self.detail, self.hint = heading, detail, hint
+        self.notice = notice
+        self.paint()
+
+    def paint(self, event=None):
+        w, h = self.winfo_width(), self.winfo_height()
+        if not self.rows or min(w, h) < 100:
+            return
+        self.delete("all")
+        if getattr(self, "size", None) != (w, h):
+            self.size = w, h
+            image = Image.new("RGB", (96, 54))
+            for x in range(96):
+                for y in range(54):
+                    glow = max(0, 1 - (((x-82)/84)**2 + (y/44)**2))**2
+                    blue = max(0, 1 - ((x/82)**2 + ((y-31)/47)**2))**2
+                    image.putpixel((x, y), (9+int(8*blue), 19+int(36*glow+10*blue), 35+int(42*glow+30*blue)))
+            self.wall = ImageTk.PhotoImage(image.resize((w, h), Image.Resampling.BILINEAR), master=self)
+        self.create_image(0, 0, image=self.wall, anchor="nw")
+        s = min(w/520, h/880) if self.compact else min(w/1920, h/1080)
+        pad = round((32 if self.compact else 104)*s)
+        def text(x, y, value, size, color=TEXT, bold=False, anchor="w", width=0):
+            self.create_text(x, y, text=value, anchor=anchor, fill=color, width=width,
+                             font=("DejaVu Sans", -max(12, round(size*s)), "bold" if bold else "normal"))
+        if self.compact:
+            left, top = pad, 160*s
+            text(w-pad, 39*s, self.heading, 22, TEXT, True, anchor="e")
+            text(pad, 90*s, self.title, 47, bold=True)
+            text(pad, 140*s, "P L A Y B A C K", 14, DIM, True)
+        else:
+            left, top = w*.456, h*.12
+            text(pad, h*.255, self.title, 62, bold=True)
+            text(pad, h*.40, self.heading, 34, ACCENT, True, "nw", left-pad*1.7)
+            text(pad, h*.54, self.detail, 27, DIM, False, "nw", left-pad*1.7)
+        height = (h-top-(162 if self.compact else 135)*s)/min(10, max(6, len(self.rows)))
+        start = min(max(0, self.index-4), max(0, len(self.rows)-10))
+        for i, row in enumerate(self.rows[start:start+10], start):
+            label, value, *meter = row
+            active = i == self.index
+            y = top + (i-start)*height
+            if self.compact and i >= 4:
+                y += 26*s
+                if i == 4:
+                    text(left, y-18*s, "A P P   &   S E S S I O N", 14, DIM, True)
+            right = w-pad
+            has_meter = bool(meter and meter[0] is not None)
+            bottom = y+height-7*s
+            draw_rounded_rect(self, left, y, right, bottom, 14*s, fill=FOCUS if active else SURFACE)
+            cy = (y+bottom)/2 - (4*s if has_meter else 0)
+            size = 23 if self.compact else 28
+            text(left+24*s, cy, label, size, INK if active else TEXT, active)
+            text(right-24*s, cy, value, size-2, INK if active else DIM, anchor="e")
+            if has_meter:
+                a, b = left+24*s, right-24*s
+                level = min(1, max(0, meter[0]))
+                for end, color in [(b, "#66819E"), (a+(b-a)*level, "#087D83" if active else ACCENT)]:
+                    self.create_line(a, bottom-10*s, end, bottom-10*s, fill=color, width=3*s, capstyle="round")
+        if self.compact:
+            self.create_line(pad, h-117*s, w-pad, h-117*s, fill="#34516C")
+            text(pad, h-94*s, self.detail, 17, DIM)
+            text(pad, h-64*s, self.notice or self.hint, 17, ACCENT if self.notice else TEXT)
+            text(pad, h-35*s, "↑ ↓  Browse      •      Green / Back  Close", 17, DIM)
+        else:
+            text(pad, h-45*s, self.hint, 23, DIM)
+        if len(self.rows) > 10:
+            text(w-pad, h-45*s, f"{self.index+1} / {len(self.rows)}", 21, ACCENT, anchor="e")
+PYEOF
+
+cat > /usr/local/lib/tv_wallpaper.py << 'PYEOF'
+"""Single-color Flex backgrounds, stored in the user's launcher INI."""
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+
+COLORS = {
+    "Midnight": "#0B1426",
+    "Deep Teal": "#102D33",
+    "Ink Violet": "#25213C",
+    "Slate": "#242D38",
+    "Forest": "#1B3029",
+    "Oxblood": "#342029",
+    "Graphite": "#202127",
+}
+DEFAULT = next(iter(COLORS))
+SECTION = re.compile(r"^\s*\[([^]]+)\]")
+BACKGROUND_KEY = re.compile(r"^\s*(mode|color|image)\s*=\s*(.*?)\s*$", re.I)
+MAX_CONFIG_BYTES = 1024 * 1024
+
+
+def config_path():
+    return Path.home() / ".config/flex-launcher/config.ini"
+
+
+def read_config(path):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("Flex configuration must be a regular file")
+        raw = file.read(MAX_CONFIG_BYTES + 1)
+    if len(raw) > MAX_CONFIG_BYTES:
+        raise ValueError("Flex configuration is too large")
+    return raw.decode("utf-8"), info
+
+
+def background_span(lines):
+    headings = [(i, match[1].casefold()) for i, line in enumerate(lines) if (match := SECTION.match(line))]
+    at = [i for i, (_, name) in enumerate(headings) if name == "background"]
+    if len(at) > 1:
+        raise ValueError("Flex configuration has more than one Background section")
+    if not at:
+        return None
+    section = at[0]
+    return headings[section][0] + 1, (headings[section + 1][0] if section + 1 < len(headings) else len(lines))
+
+
+def current(path=None):
+    try:
+        content, _ = read_config(path if path is not None else config_path())
+        lines = content.splitlines()
+        if span := background_span(lines):
+            settings = {match[1].casefold(): match[2].casefold() for line in lines[span[0]:span[1]]
+                        if (match := BACKGROUND_KEY.match(line))}
+            if settings.get("mode") == "color":
+                return next((name for name, value in COLORS.items() if value.casefold() == settings.get("color")), DEFAULT)
+    except (OSError, ValueError):
+        pass
+    return DEFAULT
+
+
+def apply(name):
+    if name not in COLORS:
+        raise ValueError("Unknown wallpaper color")
+    path = config_path()
+    content, info = read_config(path)
+    if info.st_uid != os.geteuid():
+        raise PermissionError("Flex configuration belongs to another user")
+    lines = content.splitlines(keepends=True)
+    newline = "\r\n" if "\r\n" in content else "\n"
+    values = [f"Mode=Color{newline}", f"Color={COLORS[name]}{newline}"]
+    if span := background_span(lines):
+        start, stop = span
+        if not lines[start - 1].endswith("\n"):
+            lines[start - 1] += newline
+        lines[start:stop] = values + [line for line in lines[start:stop] if not BACKGROUND_KEY.match(line)]
+    else:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += newline
+        lines.extend([newline, f"[Background]{newline}", *values])
+
+    fd, temporary = tempfile.mkstemp(prefix=".wallpaper-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            os.fchmod(file.fileno(), stat.S_IMODE(info.st_mode))
+            file.write("".join(lines).encode("utf-8"))
+            file.flush()
+            os.fsync(file.fileno())
+        latest = path.lstat()
+        if (latest.st_dev, latest.st_ino, latest.st_mtime_ns, latest.st_ctime_ns) != (
+            info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+        ):
+            raise OSError("Flex configuration changed while updating wallpaper")
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return name
+PYEOF
+
+cat > /usr/local/lib/tv_audio.py << 'PYEOF'
+"""Session-owned PipeWire filter. Keep playback pinned to a physical sink."""
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+STATE = Path.home()/".config/flex-launcher/sound.json"
+EQ = "tv.equalizer"
+PLAYBACK = "tv.to-speakers"
+ACTIVE_OUTPUT = "tv-filter-output"
+
+
+def run(*args):
+    try:
+        return subprocess.check_output(args, text=True, timeout=3, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def objects(*args):
+    try:
+        result = json.loads(run(*args))
+        return result if isinstance(result, list) else []
+    except ValueError:
+        return []
+
+
+def settings():
+    try:
+        data = json.loads(STATE.read_text())
+        return {key: max(-12, min(6, int(data[key]))) for key in ("bass", "treble")} | {"output": str(data["output"])}
+    except (OSError, ValueError, TypeError, KeyError):
+        return dict(bass=0, treble=0, output="")
+
+
+def save(data):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(f".{os.getpid()}")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(STATE)
+
+
+def sink_indices():
+    return {parts[1]: int(parts[0]) for line in run("pactl", "list", "short", "sinks").splitlines()
+            if len(parts := line.split()) > 1 and parts[0].isdigit()}
+
+
+def outputs():
+    return [name for name in sink_indices() if name not in (EQ, "auto_null")]
+
+
+def physical_sink(sinks, preferred=""):
+    if preferred in sinks:
+        return preferred
+    default = run("pactl", "get-default-sink")
+    return default if default in sinks else next(iter(sinks), "")
+
+
+def volume_sink():
+    if runtime := os.environ.get("XDG_RUNTIME_DIR"):
+        try:
+            active = (Path(runtime) / ACTIVE_OUTPUT).read_text().strip()
+        except OSError:
+            return "@DEFAULT_SINK@"
+        if run("pactl", "get-default-sink") == EQ and active in outputs():
+            return active
+    return "@DEFAULT_SINK@"
+
+
+def node_id(graph_objects, name):
+    for obj in graph_objects:
+        if (obj.get("type", "").endswith(":Node")
+                and (obj.get("info", {}).get("props") or {}).get("node.name") == name):
+            return obj["id"]
+
+
+def node():
+    return node_id(objects("pw-dump"), EQ)
+
+
+def adjust(key, delta):
+    data = settings()
+    data[key] = max(-12, min(6, data[key]+delta))
+    target = node()
+    if target is None:
+        return False
+    params = f'{{ params = [ "{key}:Gain" {data[key]}.0 ] }}'
+    try:
+        subprocess.run(["pw-cli", "set-param", str(target), "Props", params], check=True,
+                       capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    save(data)
+    return True
+
+
+def graph(data):
+    return {
+        "context.spa-libs": {"audio.convert.*": "audioconvert/libspa-audioconvert", "support.*": "support/libspa-support"},
+        "context.modules": [
+            {"name": "libpipewire-module-"+name} for name in ("protocol-native", "client-node", "adapter")
+        ] + [{"name": "libpipewire-module-filter-chain", "args": {
+            "node.description": "TV sound", "audio.channels": 2, "audio.position": ["FL", "FR"],
+            "filter.graph": {
+                "nodes": [{"type": "builtin", "label": "bq_"+band+"shelf", "name": name,
+                           "control": {"Freq": freq, "Q": 0.707, "Gain": float(data[name])}}
+                          for name, band, freq in (("bass", "low", 105.0), ("treble", "high", 5500.0))],
+                "links": [{"output": "bass:Out", "input": "treble:In"}]},
+            "capture.props": {"node.name": EQ, "media.class": "Audio/Sink", "priority.session": 1},
+            "playback.props": {"node.name": PLAYBACK, "node.passive": True,
+                               "target.object": data["output"], "node.dont-fallback": True,
+                               "node.dont-move": True}
+        }}]}
+
+
+def linked_output(graph_objects, name):
+    playback = node_id(graph_objects, PLAYBACK)
+    target = node_id(graph_objects, name)
+    if playback is None or target is None:
+        return False
+    ports = {obj["id"]: obj.get("info", {}).get("props") or {}
+             for obj in graph_objects if obj.get("type", "").endswith(":Port")}
+    linked_channels = {
+        ports.get(info.get("output-port-id"), {}).get("audio.channel")
+        for obj in graph_objects if obj.get("type", "").endswith(":Link")
+        and (info := obj.get("info", {})).get("output-node-id") == playback
+        and info.get("input-node-id") == target
+        and info.get("state") in ("active", "paused")
+    }
+    return {"FL", "FR"} <= linked_channels
+
+
+def move_inputs(source, destination, indices, graph_objects):
+    if source not in indices or destination not in indices:
+        return
+    own_ids = {node_id(graph_objects, name) for name in (EQ, PLAYBACK)}
+    for stream in objects("pactl", "-f", "json", "list", "sink-inputs"):
+        props = stream.get("properties") or {}
+        index = stream.get("index")
+        if (index is None or index in own_ids or props.get("node.name") in (EQ, PLAYBACK)
+                or stream.get("sink") != indices[source]):
+            continue
+        run("pactl", "move-sink-input", str(index), destination)
+
+
+def route_to_filter(output):
+    graph_objects = objects("pw-dump")
+    indices = sink_indices()
+    if EQ not in indices or output not in indices or not linked_output(graph_objects, output):
+        return False
+    run("pactl", "set-default-sink", EQ)
+    if run("pactl", "get-default-sink") != EQ:
+        return False
+    move_inputs(output, EQ, indices, graph_objects)
+    return True
+
+
+def restore_output(output):
+    indices = sink_indices()
+    if output not in indices or EQ not in indices:
+        return
+    if run("pactl", "get-default-sink") == EQ:
+        run("pactl", "set-default-sink", output)
+    move_inputs(EQ, output, indices, objects("pw-dump"))
+
+
+def stop_filter(process):
+    if process and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def supervise(config):
+    process, active = None, ""
+    output_file = config.with_name(ACTIVE_OUTPUT)
+    output_file.unlink(missing_ok=True)
+    routed = False
+    try:
+        while True:
+            time.sleep(1)
+            data, sinks = settings(), outputs()
+            output = physical_sink(sinks, data["output"] or active)
+            if process and process.poll() is None and active == output:
+                if not routed:
+                    routed = route_to_filter(output)
+                    if routed:
+                        output_file.write_text(output)
+                    if not routed and time.monotonic() > ready_deadline:
+                        stop_filter(process)
+                continue
+            if process and process.poll() is None:
+                restore_output(output)
+                stop_filter(process)
+            output_file.unlink(missing_ok=True)
+            if not output:
+                continue
+            active = output
+            data["output"] = output
+            config.write_text(json.dumps(graph(data)))
+            try:
+                process = subprocess.Popen(["pipewire", "-c", str(config)])
+            except OSError:
+                return
+            routed = False
+            ready_deadline = time.monotonic() + 8
+    finally:
+        restore_output(physical_sink(outputs(), active))
+        stop_filter(process)
+        output_file.unlink(missing_ok=True)
+
+
+def exit_on_signal(_signum, _frame):
+    raise SystemExit
+
+
+if __name__ == "__main__":
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    with (runtime/"tv-filter.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit
+        signal.signal(signal.SIGTERM, exit_on_signal)
+        signal.signal(signal.SIGHUP, exit_on_signal)
+        supervise(runtime/"tv-filter.conf")
+PYEOF

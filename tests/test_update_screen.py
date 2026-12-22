@@ -34,28 +34,40 @@ compile(ASKPASS_PAYLOAD.group(1), "tv-update-askpass", "exec")
 
 fake_tk = types.ModuleType("tkinter")
 fake_tk.__dict__["Tk"] = type("Tk", (), {})
-fake_ui = types.ModuleType("tv_ui")
-for name in (
-    "AMBER",
-    "BG_CANVAS",
-    "BG_CARD",
-    "BG_ELEVATED",
-    "BG_FOCUS",
-    "BORDER_SUB",
-    "CORAL",
-    "IVORY",
-    "MINT",
-    "STONE",
-):
-    setattr(fake_ui, name, name)
-fake_ui.__dict__["PillBadge"] = object
-fake_ui.__dict__["RoundedCard"] = object
-with patch.dict(sys.modules, {"tkinter": fake_tk, "tv_ui": fake_ui}):
+fake_surface = types.ModuleType("tv_surface")
+fake_surface.Deck = Mock
+fake_surface.INK = "#091323"
+with patch.dict(sys.modules, {"tkinter": fake_tk, "tv_surface": fake_surface}):
     UPDATE_SCREEN = types.ModuleType("update_screen_test")
+    sys.modules[UPDATE_SCREEN.__name__] = UPDATE_SCREEN
     exec(compile(PAYLOAD.group(1), "tv-updates", "exec"), UPDATE_SCREEN.__dict__)
+
+RELEASE = UPDATE_SCREEN.CheckedRelease("v2.0.0-rc.3", "2.0.0-rc.3", "a" * 64)
 
 
 class UpdateScreenTests(unittest.TestCase):
+    def make_screen(self):
+        screen = object.__new__(UPDATE_SCREEN.UpdateScreen)
+        screen.deck = Mock()
+        screen.after = Mock()
+        screen.destroy = Mock()
+        screen.rows = []
+        screen.focus_index = 0
+        screen.installed = "2.0.0-rc.2"
+        screen.channel = "stable"
+        screen.result = None
+        screen.heading = ""
+        screen.detail = ""
+        screen.session_user = "tv-user"
+        screen.closing = False
+        screen.confirming = False
+        screen.applying = False
+        screen.check_task = None
+        screen.check_thread = None
+        screen.apply_queue = queue.Queue()
+        screen.result_queue = queue.Queue()
+        return screen
+
     def make_process(self, pid=987654, returncode=0, output="", error_output=""):
         process = Mock()
         process.pid = pid
@@ -92,18 +104,21 @@ class UpdateScreenTests(unittest.TestCase):
     def test_heredoc_compiles_and_selects_only_the_requested_channel(self):
         self.assertEqual(
             UPDATE_SCREEN.build_check_command("stable"),
-            ["bash", UPDATE_SCREEN.INSTALLER_PATH, "--check-update"],
+            ["/bin/bash", UPDATE_SCREEN.INSTALLER_PATH, "--check-update", "--check-details"],
         )
         self.assertEqual(
             UPDATE_SCREEN.build_check_command("pre-release"),
-            ["bash", UPDATE_SCREEN.INSTALLER_PATH, "--check-update", "--pre-release"],
+            ["/bin/bash", UPDATE_SCREEN.INSTALLER_PATH, "--check-update", "--check-details", "--pre-release"],
+        )
+        self.assertEqual(
+            UPDATE_SCREEN.build_check_command("nightly")[-1], "--nightly",
         )
         with self.assertRaises(ValueError):
             UPDATE_SCREEN.build_check_command("update")
 
     def test_apply_command_uses_only_fixed_update_arguments(self):
         self.assertEqual(
-            UPDATE_SCREEN.build_apply_command("stable", "dietpi"),
+            UPDATE_SCREEN.build_apply_command("stable", "dietpi", RELEASE),
             [
                 "/usr/bin/sudo",
                 "-A",
@@ -113,20 +128,26 @@ class UpdateScreenTests(unittest.TestCase):
                 "--update",
                 "--in-app-update",
                 "--session-user=dietpi",
+                *RELEASE.arguments(),
             ],
         )
-        prerelease_command = UPDATE_SCREEN.build_apply_command("pre-release", "tv-user")
-        self.assertEqual(prerelease_command[-1], "--pre-release")
+        for channel, flag in (("pre-release", "--pre-release"), ("nightly", "--nightly")):
+            command = UPDATE_SCREEN.build_apply_command(channel, "tv-user", RELEASE)
+            self.assertEqual(command[-4], flag)
+            self.assertEqual(command[-3:], RELEASE.arguments())
         with self.assertRaises(ValueError):
-            UPDATE_SCREEN.build_apply_command("nightly", "dietpi")
+            UPDATE_SCREEN.build_apply_command("unsupported", "dietpi", RELEASE)
         with self.assertRaises(ValueError):
-            UPDATE_SCREEN.build_apply_command("stable", "--unsafe")
+            UPDATE_SCREEN.build_apply_command("stable", "--unsafe", RELEASE)
+        with self.assertRaises(ValueError):
+            UPDATE_SCREEN.build_apply_command("stable", "dietpi", None)
 
     def test_apply_task_requires_trusted_files_and_uses_graphical_sudo_askpass(self):
         task_output = queue.Queue()
         task = UPDATE_SCREEN.UpdateApplyTask(
             "pre-release",
             "tv-user",
+            RELEASE,
             task_output,
             installer_path="/trusted/install.sh",
             askpass_path="/trusted/askpass",
@@ -163,6 +184,7 @@ class UpdateScreenTests(unittest.TestCase):
                 "--in-app-update",
                 "--session-user=tv-user",
                 "--pre-release",
+                *RELEASE.arguments(),
             ],
         )
         self.assertEqual(call.kwargs["env"]["SUDO_ASKPASS"], "/trusted/askpass")
@@ -174,7 +196,7 @@ class UpdateScreenTests(unittest.TestCase):
         self.assertEqual(task_output.get_nowait(), ("output", "Provisioning phase"))
 
     def test_apply_task_refuses_another_session_account_before_spawning_sudo(self):
-        task = UPDATE_SCREEN.UpdateApplyTask("stable", "other-user")
+        task = UPDATE_SCREEN.UpdateApplyTask("stable", "other-user", RELEASE)
         with (
             patch.object(
                 UPDATE_SCREEN, "current_session_username", return_value="dietpi"
@@ -228,7 +250,7 @@ class UpdateScreenTests(unittest.TestCase):
             self.assertFalse(UPDATE_SCREEN.is_root_managed_file(file_path))
 
     def test_apply_task_refuses_untrusted_installer_before_spawning_sudo(self):
-        task = UPDATE_SCREEN.UpdateApplyTask("stable", "dietpi")
+        task = UPDATE_SCREEN.UpdateApplyTask("stable", "dietpi", RELEASE)
         with (
             patch.object(
                 UPDATE_SCREEN, "current_session_username", return_value="dietpi"
@@ -246,7 +268,7 @@ class UpdateScreenTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             installer = Path(directory) / "install.sh"
             installer.touch()
-            expected = ["bash", str(installer), "--check-update", "--pre-release"]
+            expected = ["/bin/bash", str(installer), "--check-update", "--check-details", "--pre-release"]
             process = self.make_process(output="Pre-release available: 2.0.0-rc1.")
             with patch.object(
                 UPDATE_SCREEN.subprocess, "Popen", return_value=process
@@ -347,65 +369,79 @@ class UpdateScreenTests(unittest.TestCase):
         process.wait.assert_called_once_with(timeout=UPDATE_SCREEN.PROCESS_WAIT_TIMEOUT)
 
     def test_failed_result_is_labeled_with_the_channel_actually_checked(self):
-        class StubLabel:
-            def __init__(self):
-                self.options = {}
-
-            def configure(self, **options):
-                self.options.update(options)
-
-        class StubBadge:
-            def __init__(self):
-                self.options = None
-
-            def set_badge(self, *args, **kwargs):
-                self.options = (args, kwargs)
-
-        screen = object.__new__(UPDATE_SCREEN.UpdateScreen)
-        screen.status_badge = StubBadge()
-        screen.result_label = StubLabel()
-        UPDATE_SCREEN.UpdateScreen.show_result(
-            screen, "pre-release", False, "Could not query GitHub releases."
-        )
-
-        self.assertEqual(
-            screen.result_label.options["text"],
-            "Pre-releases check:\nCould not query GitHub releases.",
-        )
-        self.assertEqual(screen.result_label.options["fg"], UPDATE_SCREEN.CORAL)
-        badge_options = screen.status_badge.options
-        if badge_options is None:
-            self.fail("the error badge was not set")
-        self.assertEqual(badge_options[0], ("PRE-RELEASE CHECK FAILED",))
+        screen = self.make_screen()
+        screen.channel = "pre-release"
+        screen.show_result(None, "[ERR] Could not query GitHub releases.")
+        self.assertEqual(screen.heading, "Pre-release check failed")
+        self.assertIn("Could not query GitHub releases.", screen.detail)
+        self.assertFalse(screen.can_apply_update())
 
     def test_channel_selection_is_ignored_while_a_check_is_running(self):
-        screen = object.__new__(UPDATE_SCREEN.UpdateScreen)
-        screen.checking = True
-        screen.applying = False
-        screen.selected_channel = "stable"
-        screen.focus_index = 0
-        screen.option_rows = [("stable",), ("pre-release",), ("check",)]
-        screen.refresh_rows = Mock()
+        screen = self.make_screen()
+        screen.check_task = Mock()
+        self.assertEqual(screen.move_focus(1), "break")
+        self.assertEqual(screen.activate(), "break")
+        self.assertEqual(screen.channel, "stable")
+        self.assertEqual(screen.focus_index, 0)
+        screen.deck.show.assert_not_called()
 
-        self.assertEqual(UPDATE_SCREEN.UpdateScreen.select_prerelease(screen), "break")
-        self.assertEqual(UPDATE_SCREEN.UpdateScreen.activate(screen), "break")
-        self.assertEqual(screen.selected_channel, "stable")
-        screen.refresh_rows.assert_not_called()
+    def test_stable_without_release_explains_opt_in_and_does_not_offer_apply(self):
+        screen = self.make_screen()
+        screen.show_result(UPDATE_SCREEN.parse_check("unavailable\t2.0.0-rc.2"), "")
 
-    def test_apply_is_available_only_after_successful_check_of_selected_channel(self):
-        screen = object.__new__(UPDATE_SCREEN.UpdateScreen)
-        screen.session_user = "dietpi"
-        screen.selected_channel = "stable"
-        screen.last_check_channel = "stable"
-        screen.last_check_success = False
-        self.assertFalse(UPDATE_SCREEN.UpdateScreen.can_apply_update(screen))
+        self.assertFalse(screen.can_apply_update())
+        self.assertNotIn("confirm", [row[0] for row in screen.rows])
+        self.assertIn("No stable release", screen.heading)
+        self.assertIn("Pre-release or Nightly", screen.detail)
+        self.assertEqual(screen.focus_index, 0)
 
-        screen.last_check_success = True
-        self.assertTrue(UPDATE_SCREEN.UpdateScreen.can_apply_update(screen))
-        screen.selected_channel = "pre-release"
-        self.assertFalse(UPDATE_SCREEN.UpdateScreen.can_apply_update(screen))
-        screen.session_user = None
-        self.assertFalse(UPDATE_SCREEN.UpdateScreen.can_apply_update(screen))
+    def test_current_version_never_offers_apply(self):
+        screen = self.make_screen()
+        screen.channel = "nightly"
+        screen.show_result(
+            UPDATE_SCREEN.parse_check("current\t2.0.0-nightly.7\t2.0.0-nightly.7"), ""
+        )
+        self.assertFalse(screen.can_apply_update())
+        self.assertEqual(screen.heading, "Already up to date")
+        self.assertEqual(screen.rows[2], ("nightly", "Nightly", "2.0.0-nightly.7"))
+
+    def test_malformed_results_cannot_enable_apply(self):
+        for output in (
+            "available\t1.0.0\t2.0.0\tnightly",
+            "available\t1.0.0\t2.0.0\t--unsafe\t" + "0" * 64,
+            "available\t2.0.0\t2.0.0\tnightly\t" + "0" * 64,
+            "current\t1.0.0\t2.0.0",
+        ):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                UPDATE_SCREEN.parse_check(output)
+
+    def test_integrated_confirmation_defaults_to_cancel_and_requires_explicit_apply(self):
+        screen = self.make_screen()
+        screen.channel = "pre-release"
+        result = UPDATE_SCREEN.parse_check(
+            f"available\t2.0.0-rc.2\t{RELEASE.version}\t{RELEASE.tag}\t{RELEASE.checksum}"
+        )
+        screen.show_result(result, "")
+        screen.focus_index = len(UPDATE_SCREEN.CHANNELS)
+        with patch.object(UPDATE_SCREEN.threading, "Thread") as thread:
+            screen.activate()
+            self.assertTrue(screen.confirming)
+            self.assertEqual(screen.rows[screen.focus_index][0], "cancel")
+            screen.activate()
+            thread.assert_not_called()
+            self.assertFalse(screen.confirming)
+            screen.activate()
+            screen.close()
+            self.assertFalse(screen.confirming)
+            screen.destroy.assert_not_called()
+            thread.assert_not_called()
+            screen.activate()
+            screen.move_focus(1)
+            screen.activate()
+        self.assertTrue(screen.applying)
+        task = thread.call_args.kwargs["args"][0]
+        self.assertEqual(task.channel, "pre-release")
+        self.assertEqual(task.release, RELEASE)
 
     def test_current_session_user_accepts_a_valid_nonroot_account(self):
         with (
@@ -420,38 +456,30 @@ class UpdateScreenTests(unittest.TestCase):
             self.assertEqual(UPDATE_SCREEN.current_session_username(), "tv-user")
 
     def test_missing_session_user_has_a_specific_apply_unavailable_message(self):
-        screen = object.__new__(UPDATE_SCREEN.UpdateScreen)
+        screen = self.make_screen()
         screen.session_user = None
-        screen.result_label = Mock()
-
-        UPDATE_SCREEN.UpdateScreen.confirm_apply(screen)
-
-        self.assertIn(
-            "valid non-root TV session account",
-            screen.result_label.configure.call_args.kwargs["text"],
+        screen.show_result(
+            UPDATE_SCREEN.CheckResult("available", screen.installed, RELEASE.version, RELEASE), ""
         )
+        screen.confirm_apply()
+        self.assertIn("valid non-root TV session account", screen.detail)
+        self.assertFalse(screen.confirming)
 
     def test_back_does_not_interrupt_or_close_during_apply(self):
-        screen = object.__new__(UPDATE_SCREEN.UpdateScreen)
+        screen = self.make_screen()
         screen.applying = True
-        screen.result_label = Mock()
-        screen.destroy = Mock()
 
-        self.assertEqual(UPDATE_SCREEN.UpdateScreen.close(screen), "break")
+        self.assertEqual(screen.close(), "break")
 
-        screen.result_label.configure.assert_called_once()
+        self.assertIn("Wait for the update", screen.detail)
         screen.destroy.assert_not_called()
 
     def test_close_cancels_the_active_check_task(self):
-        screen = object.__new__(UPDATE_SCREEN.UpdateScreen)
-        screen.closing = False
-        screen.applying = False
+        screen = self.make_screen()
         task = Mock()
         screen.check_task = task
         screen.check_thread = Mock()
         screen.check_thread.is_alive.return_value = False
-        screen.after = Mock()
-        screen.destroy = Mock()
 
         UPDATE_SCREEN.UpdateScreen.close(screen)
 
@@ -460,14 +488,10 @@ class UpdateScreenTests(unittest.TestCase):
         self.assertTrue(screen.closing)
 
     def test_close_waits_for_worker_cleanup_before_destroying_the_tk_loop(self):
-        screen = object.__new__(UPDATE_SCREEN.UpdateScreen)
-        screen.closing = False
-        screen.applying = False
+        screen = self.make_screen()
         screen.check_task = Mock()
         screen.check_thread = Mock()
         screen.check_thread.is_alive.side_effect = [True, False]
-        screen.after = Mock()
-        screen.destroy = Mock()
 
         UPDATE_SCREEN.UpdateScreen.close(screen)
 
@@ -536,33 +560,18 @@ class UpdateScreenTests(unittest.TestCase):
                 worker.join(timeout=5)
 
     def test_check_is_started_on_a_daemon_worker_thread(self):
-        class StubBadge:
-            def set_badge(self, *_args, **_kwargs):
-                pass
-
-        class StubLabel:
-            def configure(self, **_options):
-                pass
-
-        screen = object.__new__(UPDATE_SCREEN.UpdateScreen)
-        screen.checking = False
-        screen.applying = False
-        screen.selected_channel = "stable"
-        screen.refresh_rows = Mock()
-        screen.status_badge = StubBadge()
-        screen.result_label = StubLabel()
-        screen.after = Mock()
+        screen = self.make_screen()
         task = Mock()
 
         with (
             patch.object(UPDATE_SCREEN, "UpdateCheckTask", return_value=task),
             patch.object(UPDATE_SCREEN.threading, "Thread") as thread,
         ):
-            screen.start_check()
+            screen.start_check("stable")
 
         self.assertIs(screen.check_task, task)
         thread.assert_called_once_with(
-            target=screen.check_worker, args=("stable", task), daemon=True
+            target=screen.check_worker, args=(task,), daemon=True
         )
         thread.return_value.start.assert_called_once_with()
         screen.after.assert_called_once_with(100, screen.poll_result)
