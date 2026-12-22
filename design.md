@@ -31,17 +31,18 @@ are optional. The installer does not fully preflight platform compatibility.
 `/usr/local/lib/tv_surface.py` exposes `Deck`, a Tk Canvas layout with one
 focused row, contextual text, and a compact layout for the Green-button side
 panel, which also shows the time. Runtime screens own their action and Back
-behavior. Flex uses an unbranded home and redesigned icons while retaining the
-focus colors. Its clock uses local system time; the OS handles timezone and
-NTP without installer overrides. The Nanoleaf studio still uses the existing
+behavior. Flex uses an unbranded home and imported icons while retaining the
+focus colors. The restored clock and date use local system time; the OS handles
+timezone and NTP without installer overrides. The Nanoleaf studio still uses the existing
 `/usr/local/lib/tv_ui.py` theme and widgets. The design prioritizes
 readable focus and predictable navigation from TV viewing distance; see
 [Apple's remote guidance](https://developer.apple.com/design/human-interface-guidelines/remotes)
 and [Android TV navigation](https://developer.android.com/design/ui/tv/guides/foundations/navigation-on-tv).
 
-The Audio & UI wallpaper picker previews a fixed palette of solid colors.
-After confirmation, `tv_wallpaper.py` atomically updates the `[Background]`
-settings in the TV user's `~/.config/flex-launcher/config.ini`. Flex reloads
+The Audio & UI wallpaper picker previews seven palettes that recolor the
+original aurora artwork. After confirmation, `tv_wallpaper.py` atomically
+updates the `[Background]` settings in the TV user's
+`~/.config/flex-launcher/config.ini`. Flex reloads
 on exit from Audio & UI after a successful save.
 
 The CEC bridge translates remote actions to X11 keys. Back is Backspace in

@@ -21,10 +21,10 @@ to the two-letter code for your location (`AT` is the fallback); see
 
 ## Using the TV
 
-- **Flex Launcher:** the unbranded home has redesigned icons with the existing
-  focus colors. Browse with the D-pad, select with OK, and use Back to return
-  from Options. Its clock shows local system time; timezone and NTP are managed
-  by the OS, with no installer override.
+- **Flex Launcher:** the unbranded home has imported icons with the existing
+  focus colors and a restored clock and date. Browse with the D-pad, select with
+  OK, and use Back to return from Options. The clock and date use local system
+  time; the OS manages timezone and NTP.
 - **Options:** use the redesigned screens to check system information, connect
   to Wi-Fi, adjust sound, install apps, or check updates. The common layout
   highlights the focused row and shows its context; Up/Down browses, OK selects,
@@ -36,9 +36,9 @@ to the two-letter code for your location (`AT` is the fallback); see
 - **Options → Audio & UI:** adjust sound, choose an output, test stereo, or
   restart the TV session. Bass and treble are software controls for stereo
   PipeWire audio and persist across sessions.
-- **Options → Audio & UI → Wallpaper color:** browse solid colors with a
-  preview, then select and confirm one to save it. Flex reloads when you leave
-  Audio & UI after saving.
+- **Options → Audio & UI → Wallpaper color:** preview seven palettes for the
+  original aurora artwork, then select and confirm one. Flex reloads when you
+  leave Audio & UI after saving.
 - **Options → Nanoleaf LEDs → Capture & Zones:** optional letterbox detection
   suppresses LEDs mapped to persistent top/bottom black bars. It is off by
   default and leaves overall brightness and the USB power limit in place.

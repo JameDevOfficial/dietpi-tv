@@ -825,7 +825,7 @@ class AVSettingsApp(tk.Tk):
             ("mute", "Mute output", "Toggle sound on or off"),
             ("output", "Output device", "Choose the default audio output"),
             ("test_audio", "Stereo channel test", "Play a left / right speaker test"),
-            ("wallpaper", "Wallpaper color", "Choose a solid color for the launcher"),
+            ("wallpaper", "Wallpaper color", "Choose a palette for the aurora wallpaper"),
             ("restart_ui", "Restart TV session", "Reload launcher and Nanoleaf session"),
             ("close", "Done", "Return to the launcher"),
         ]
@@ -1056,14 +1056,14 @@ class AVSettingsApp(tk.Tk):
     def render_wallpaper(self):
         name = self.wallpaper_names[self.wallpaper_idx]
         if self.wallpaper_page == "confirm":
-            rows = [("Apply color", name), ("Keep browsing", "")]
+            rows = [("Apply palette", name), ("Keep browsing", "")]
             detail = self.wallpaper_status or "The launcher reloads when you leave settings."
             self.deck.show(rows, self.wallpaper_confirm, "Apply this wallpaper?", detail,
                            "↑ ↓   Choose      OK   Confirm      Back   Colors")
         else:
             rows = [(color, "Current" if color == self.wallpaper_current else "")
                     for color in self.wallpaper_names]
-            detail = self.wallpaper_status or "Launcher wallpaper preview"
+            detail = self.wallpaper_status or "Aurora palette swatch"
             self.deck.show(rows, self.wallpaper_idx, name, detail,
                            "↑ ↓   Browse colors      OK   Select      Back   Audio & UI")
         self.paint_wallpaper_preview()

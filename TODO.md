@@ -11,7 +11,7 @@
   Verify software bass/treble on stereo output, output switching, and gain
   persistence across session restarts.
 - [ ] Verify wallpaper preview, confirmation, and launcher reload on settings
-  exit; check launcher clock against the OS time and timezone.
+  exit; check the restored launcher clock and date against the OS.
 - [ ] Boot DietPi with and without an Ethernet cable; verify login starts
   without waiting for DHCP and the preferred route changes correctly when
   Ethernet becomes available or loses carrier.
@@ -30,8 +30,8 @@
 - [x] Provide remote overlay controls for volume, persistent software tone,
   Nanoleaf, zoom, keyboard, and app hide/restart, plus read-only system stats.
 - [x] Refresh the D-pad screens, Green side panel, and unbranded Flex home.
-  Redesign icons while retaining focus colors; use the OS clock.
-- [x] Add a solid wallpaper picker with preview, confirmation, and launcher
+  Import icons while retaining focus colors and restore the clock and date.
+- [x] Add an aurora palette picker with preview, confirmation, and launcher
   reload on settings exit.
 - [x] Make Back return from Flex Launcher submenus.
 - [x] Provide sudo-authorized in-app setup updates with explicit confirmation

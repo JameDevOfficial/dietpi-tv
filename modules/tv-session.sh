@@ -94,7 +94,8 @@ class Deck(tk.Canvas):
 PYEOF
 
 cat > /usr/local/lib/tv_wallpaper.py << 'PYEOF'
-"""Single-color Flex backgrounds, stored in the user's launcher INI."""
+"""Aurora color variants, selected in the user's launcher INI."""
+import math
 import os
 from pathlib import Path
 import re
@@ -118,6 +119,56 @@ MAX_CONFIG_BYTES = 1024 * 1024
 
 def config_path():
     return Path.home() / ".config/flex-launcher/config.ini"
+
+
+def wallpaper_path(name, config=None):
+    if name not in COLORS:
+        raise ValueError("Unknown wallpaper color")
+    path = Path(config) if config is not None else config_path()
+    return path.parent / "assets" / "wallpaper" / (name.lower().replace(" ", "-") + ".jpg")
+
+
+def install_wallpapers(config):
+    from PIL import Image, ImageColor
+
+    width, height = 480, 270
+    fields = []
+    for row in range(height):
+        y = row / height
+        for col in range(width):
+            x = col / width
+            arc = .47 - .31*x + .08*math.sin(5.2*x)
+            veil = .70 - .43*x + .08*math.sin(5.2*x+.5)
+            fields.append((
+                math.exp(-((y-arc)/.125)**2 - ((x-.75)/.48)**2),
+                math.exp(-((y-veil)/.17)**2 - ((x-.53)/.58)**2),
+                math.exp(-((y-.22)/.33)**2 - ((x-.94)/.43)**2),
+                math.exp(-((y-arc+.07)/.024)**2 - ((x-.70)/.38)**2),
+                math.exp(-((y-veil+.06)/.047)**2 - ((x-.51)/.46)**2),
+            ))
+    midnight = ImageColor.getrgb(COLORS[DEFAULT])
+    for name, tint in COLORS.items():
+        shift = [value-reference for value, reference in zip(ImageColor.getrgb(tint), midnight)]
+        image = Image.new("RGB", (width, height))
+        pixels = []
+        for aqua, veil, violet, edge, fold in fields:
+            red = 7 + 5*aqua + 12*veil + 39*violet + 6*edge + 3*fold
+            green = 13 + 57*aqua + 27*veil + 17*violet + 21*edge + 9*fold
+            blue = 29 + 49*aqua + 58*veil + 55*violet + 19*edge + 18*fold
+            strength = .55 + .8 * max(aqua, violet)
+            pixels.append(tuple(round(max(0, min(255, value + bias*strength)))
+                                for value, bias in zip((red, green, blue), shift)))
+        image.putdata(pixels)
+        path = wallpaper_path(name, config)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staged = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        pending = Path(staged.name)
+        try:
+            with staged:
+                image.resize((1920, 1080), Image.Resampling.BICUBIC).save(staged, "JPEG", quality=94, subsampling=0)
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
 
 
 def read_config(path):
@@ -144,29 +195,35 @@ def background_span(lines):
 
 
 def current(path=None):
+    path = Path(path) if path is not None else config_path()
     try:
-        content, _ = read_config(path if path is not None else config_path())
+        content, _ = read_config(path)
         lines = content.splitlines()
         if span := background_span(lines):
-            settings = {match[1].casefold(): match[2].casefold() for line in lines[span[0]:span[1]]
+            settings = {match[1].casefold(): match[2] for line in lines[span[0]:span[1]]
                         if (match := BACKGROUND_KEY.match(line))}
-            if settings.get("mode") == "color":
-                return next((name for name, value in COLORS.items() if value.casefold() == settings.get("color")), DEFAULT)
+            mode = settings.get("mode", "").casefold()
+            if mode == "image":
+                return next((name for name in COLORS if str(wallpaper_path(name, path)) == settings.get("image")), DEFAULT)
+            if mode == "color":
+                color = settings.get("color", "").casefold()
+                return next((name for name, value in COLORS.items() if value.casefold() == color), DEFAULT)
     except (OSError, ValueError):
         pass
     return DEFAULT
 
 
 def apply(name):
-    if name not in COLORS:
-        raise ValueError("Unknown wallpaper color")
     path = config_path()
+    wallpaper = wallpaper_path(name, path)
+    if not stat.S_ISREG(wallpaper.lstat().st_mode):
+        raise OSError("Wallpaper artwork must be a regular file")
     content, info = read_config(path)
     if info.st_uid != os.geteuid():
         raise PermissionError("Flex configuration belongs to another user")
     lines = content.splitlines(keepends=True)
     newline = "\r\n" if "\r\n" in content else "\n"
-    values = [f"Mode=Color{newline}", f"Color={COLORS[name]}{newline}"]
+    values = [f"Mode=Image{newline}", f"Image={wallpaper}{newline}", f"Color={COLORS[name]}{newline}"]
     if span := background_span(lines):
         start, stop = span
         if not lines[start - 1].endswith("\n"):
