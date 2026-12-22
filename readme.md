@@ -10,12 +10,24 @@ information, and optional Nanoleaf ambient lighting.
 
 ## Features
 
-- The main **Jellyfin** tile launches Fladder directly—no client submenu.
-- Fladder is installed from Flathub as the primary Jellyfin client and launched
-  fullscreen using the normal X11 fullscreen state.
+- **Options → Apps** is a remote-friendly app store for choosing and installing
+  supported clients. It offers Fladder for Jellyfin, Chromium for YouTube, and
+  LiMusic Desktop through an unofficial, community-maintained ARM64 Snap. LiMusic
+  requires `snapd` and working strict AppArmor confinement; it has not yet been
+  validated on every supported DietPi image.
+- Install requires an explicit confirmation and administrator authorization
+  through the graphical askpass dialog when needed. No passwordless app-install
+  sudo rule is added. This first version installs apps but does not remove them.
+- Installed Fladder appears as the **Jellyfin** tile. Installed Chromium or
+  VacuumTube appears as the **YouTube** tile; the launcher prefers VacuumTube
+  when available. Installed LiMusic Desktop appears as a **LiMusic** tile. Link
+  the Android app to the Pi's desktop player to control playback; the Pi plays
+  its own audio. This is not generic phone-audio casting. Listen Together's sync
+  relay carries playback state, not audio.
+  Setup updates preserve installed apps and do not install apps the user did not
+  select.
 - Setup removes the retired Jellyfin Desktop, Kodi, and Jellium clients and their
   launchers while preserving shared dependencies and per-user app data.
-- VacuumTube for YouTube when installed, with a Chromium fallback.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
 - Fullscreen screens for Nanoleaf, system information, Wi-Fi, and audio.
   Nanoleaf mirror mode can optionally suppress LEDs mapped to persistent black
@@ -82,10 +94,18 @@ bash ./install.sh --check-update --pre-release
 sudo bash ./install.sh --update --pre-release
 ```
 
-Installation requires root and modifies the host. Fladder is installed from
-Flathub as the primary Jellyfin client. The setup removes the retired Jellyfin
-Desktop Flatpak, Kodi packages, Jellium files/installer, and their launchers. It
-leaves shared apt dependencies and per-user app data untouched.
+Installation requires root and modifies the host. Media clients are optional:
+use Flex Options → Apps to select and install Fladder, Chromium for YouTube,
+and/or LiMusic Desktop after setup. LiMusic uses an unofficial community ARM64
+Snap; installing it may add `snapd` and enable `snapd.socket`. The install is
+refused unless Snap reports strict AppArmor confinement. DietPi/kernel/AppArmor
+support and actual playback should be validated on the target Pi. If `snapd` was
+just installed and confinement is not ready, reboot and retry. The app store
+requires existing sudo authorization for the TV account when prompted; it adds
+no passwordless install rule. It does not yet remove apps. Setup removes the
+retired Jellyfin Desktop Flatpak, Kodi packages, Jellium files/installer, and
+their launchers, while leaving shared apt dependencies and per-user app data
+untouched.
 `--non-interactive` uses defaults but still performs the full installation; it
 is not a dry run.
 `--diagnose` collects system details into
@@ -160,12 +180,22 @@ checksum assets and build notes. Nightly versions are unique per workflow run;
 script uses the nearest Git tag (or `0.0.0-dev` if none exists) and inlines the
 modules in source phase order.
 
-Fladder (`nl.jknaapen.fladder`) is installed as a system ARM64 Flatpak from
-Flathub and is the primary Jellyfin client. The single **Jellyfin** launcher tile
-runs Fladder directly. Its wrapper requests the standard X11 fullscreen state
-without changing display scaling. The setup uninstalls the retired Jellyfin
-Desktop Flatpak and removes obsolete Kodi/Jellium packages, artifacts, and
-launchers without automatically removing shared dependencies or deleting per-user data.
+Fladder (`nl.jknaapen.fladder`) is offered as a system ARM64 Flatpak from
+Flathub in Flex Options → Apps. Once installed, the **Jellyfin** launcher tile
+runs it directly. Chromium is likewise optional in the app store and provides
+the **YouTube** tile; the launcher prefers an existing VacuumTube installation
+and otherwise runs Chromium in TV mode. LiMusic Desktop is offered as an
+unofficial community-maintained ARM64 Snap, not an upstream Linux ARM64 release.
+The Android app can link to and control the desktop player on the Pi; the Pi
+plays the audio. This is not generic phone-audio casting. Listen Together relays
+playback state, not audio. LiMusic
+requires `snapd` and strict AppArmor confinement, which have not yet been
+validated on every supported DietPi image. App installation is restricted to
+fixed catalog IDs and requires administrator authorization. The menu is
+regenerated for installed apps; use the app-store Restart Flex Launcher action
+to reload it. The setup uninstalls the retired Jellyfin Desktop Flatpak and
+removes obsolete Kodi/Jellium packages, artifacts, and launchers without
+automatically removing shared dependencies or deleting per-user data.
 The CEC bridge maps the TV remote to keyboard input; remote navigation should be
 tested on the target device. Playback progress is sent to
 the Jellyfin server while watching, so a crash should retain the latest reported

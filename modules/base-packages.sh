@@ -9,7 +9,7 @@ REQUIRED_PKGS=(
     python3 python3-pil python3-pil.imagetk python3-tk python3-numpy python3-pip python3-hid libhidapi-hidraw0
     wpasupplicant dhcpcd-base iw rfkill wireless-tools
     xdotool cec-utils
-    flatpak chromium
+    flatpak
 )
 
 MISSING_PKGS=()
@@ -77,4 +77,3 @@ fi
 
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
-

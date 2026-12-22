@@ -4,8 +4,8 @@
 
 `installer.sh` is the modular, root-oriented provisioning entry point for a
 Raspberry Pi / DietPi TV appliance. It configures a fullscreen X11 environment,
-installs Flex Launcher and media clients, and provides Wi-Fi, audio, system
-information, HDMI-CEC, and Nanoleaf controls.
+installs Flex Launcher and offers optional media clients through the app store,
+and provides Wi-Fi, audio, system information, HDMI-CEC, and Nanoleaf controls.
 
 Installer phases are maintained as ordered Bash modules under `modules/`;
 `installer.sh` sources them while preserving shared shell state. The standalone
@@ -30,13 +30,16 @@ The script performs these phases in source order:
 3. **Raspberry Pi boot and audio** — enables KMS, HDMI audio, and Wi-Fi in
    the boot config when available; removes legacy ALSA overrides.
 4. **Base packages and access** — installs X11, Openbox, Picom,
-   PipeWire/WirePlumber, graphics, Python/Tk/Pillow/HID, Wi-Fi, CEC, Flatpak,
-   and Chromium packages. Installs Python `mss` if absent; configures groups,
-   Nanoleaf udev access, a runtime directory, and Xorg.
-5. **Media applications** — installs Flex Launcher and VacuumTube, then
-   installs Fladder from Flathub as the primary Jellyfin client. The client phase
-   removes retired Jellyfin Desktop, Kodi, and Jellium apps while leaving shared
-   dependencies and per-user data in place.
+   PipeWire/WirePlumber, graphics, Python/Tk/Pillow/HID, Wi-Fi, CEC, and
+   Flatpak. Media clients are not base dependencies. Installs Python `mss` if
+   absent; configures groups, Nanoleaf udev access, a runtime directory, and Xorg.
+5. **Launcher and app store** — installs Flex Launcher and the remote-friendly
+   app store. Fladder (Flathub), Chromium (Debian packages), and LiMusic Desktop
+   (unofficial community ARM64 Snap) are optional and installed only after
+   explicit selection and confirmation. LiMusic may install `snapd` and requires
+   strict AppArmor confinement. The YouTube wrapper still prefers an existing
+   VacuumTube install. Retired Jellyfin Desktop, Kodi, and Jellium apps are
+   removed while shared dependencies and per-user data are left in place.
 6. **Shared UI and Nanoleaf** — writes `/usr/local/lib/tv_ui.py`, the common
    Tk widget/theme module, then writes the Nanoleaf daemon and its fullscreen
    control screen.
@@ -45,7 +48,9 @@ The script performs these phases in source order:
    and audio/display controls.
 8. **Launchers and Flex configuration** — writes media-client wrappers, the
    in-app control overlay, icons, the themed launcher menu, and a sudoers
-   allow-list for selected power and network operations.
+   allow-list for selected power and network operations. The Apps screen uses a
+   separate sudo-authenticated fixed-command helper and adds no app-install
+   sudoers entry.
 9. **X11, CEC, and autostart** — configures Openbox and DPI, writes the CEC
    bridge and `.xinitrc`, optionally configures TTY1 autologin, fixes target
    home ownership, and prints restart/reboot guidance.
@@ -133,10 +138,15 @@ The X11 session starts PipeWire, WirePlumber, Openbox, Picom, the CEC bridge,
 and Nanoleaf daemon. It attempts a 1920×1080 display mode and loops Flex
 Launcher if it exits.
 
-The main menu’s single **Jellyfin** tile launches Fladder directly. Fladder
-(`nl.jknaapen.fladder`) is installed from Flathub as the primary ARM64 Jellyfin
-client. Its wrapper searches for the window by class or title, then requests
-the standard X11 fullscreen state twice around startup to handle delayed window
+The main menu’s **Jellyfin** tile launches Fladder directly when installed.
+Fladder (`nl.jknaapen.fladder`) is offered through Options → Apps as a system
+ARM64 Flatpak. The main menu’s **YouTube** tile appears when Chromium or
+VacuumTube is installed; its wrapper prefers VacuumTube and falls back to
+Chromium. The store installs Chromium from the configured Debian repositories. When
+LiMusic is installed, a **LiMusic** tile launches its desktop player; its Android
+app can link to and control the Pi player. The Fladder wrapper searches for its
+window by class or title, then requests the
+standard X11 fullscreen state twice around startup to handle delayed window
 creation. It does not alter display resolution or apply scaling/effects. If no
 Fladder window is found, it records the visible window list in
 `/tmp/dietpi-tv-fladder.log`.
@@ -184,6 +194,22 @@ screen is designed for D-pad navigation: Up/Down selects a control, Left/Right
 adjusts it, and OK runs actions or increases values. System Info reads
 system/network details from procfs, sysfs, `ip`, `iw`, `xrandr`, and USB
 enumeration.
+
+The runtime app store installs Fladder from Flathub, Chromium from the
+configured Debian repositories, or LiMusic Desktop from an unofficial,
+community-maintained ARM64 Snap, only after the user selects apps and confirms.
+LiMusic installation may install `snapd` and enable `snapd.socket`; it proceeds
+only when `snap debug confinement` reports `strict`. Snap/AppArmor support and
+playback still require validation on supported DietPi images. The Android app
+can link to and control the desktop player on the Pi, which plays the audio;
+this is not generic phone-audio casting. Listen Together's sync relay carries
+playback state, not audio. The store uses
+`sudo -A` with the existing graphical askpass helper and fixed catalog IDs; it
+does not grant passwordless package-manager access. The first version is
+install-only, does not autoremove packages, and does not expose arbitrary URLs or
+package names. Existing app installs are preserved by full provisioning
+updates. This community package is distinct from an upstream Linux ARM64 Native
+release.
 
 ## Inputs and assumptions
 
@@ -249,10 +275,11 @@ apply time, so a mutable pre-release/nightly may differ from the earlier check.
 
 ## System changes and operational considerations
 
-The script installs system packages, downloads applications, may install
-Python `mss` with root pip, and writes files under `/etc`, `/usr/local`, and
+The setup installs base system packages, may install Python `mss` with root
+pip, and writes files under `/etc`, `/usr/local`, and
 the target user's home. It may edit boot config, remove ALSA overrides and
-legacy LiMusic files, enable a systemd service, configure TTY1 autologin during
+legacy LiMusic files, install optional `snapd` and enable its socket when the
+user requests LiMusic from the app store, configure TTY1 autologin during
 ordinary installs, replace user configuration, and recursively change
 ownership of the target home. In-app updates deliberately leave TTY1 autologin
 configuration unchanged but still run the full provisioning process. Only the

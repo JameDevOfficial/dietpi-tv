@@ -12,7 +12,7 @@ fi
 [[ -s "$ICON_DIR/youtube.png" ]]  || curl -fsSL "https://upload.wikimedia.org/wikipedia/commons/thumb/0/09/YouTube_full-color_icon_%282017%29.svg/512px-YouTube_full-color_icon_%282017%29.svg.png" -o "$ICON_DIR/youtube.png" 2>/dev/null || true
 
 # Regenerate cohesive Obsidian & Warm Amber pill icons for all Options tiles
-rm -f "$ICON_DIR"/{options,nanoleaf,sysinfo,wifi,settings,reboot,power,back,jellium,fladder}.png
+rm -f "$ICON_DIR"/{options,nanoleaf,sysinfo,wifi,settings,reboot,power,back,jellium,fladder,limusic}.png
 python3 - "$ICON_DIR" << 'PYEOF'
 import math, os, sys
 from PIL import Image, ImageDraw
@@ -30,6 +30,10 @@ def make_tile(path, bg_fill, border_col, accent_col, shape):
         draw.polygon([(128, 96), (96, 164), (160, 164)], fill=bg_fill)
     elif shape == "youtube":
         draw.polygon([(104, 84), (104, 172), (176, 128)], fill=ivory)
+    elif shape == "music":
+        draw.ellipse([76, 148, 124, 196], fill=ivory)
+        draw.ellipse([150, 130, 198, 178], fill=ivory)
+        draw.line([(116, 172), (116, 64), (190, 82), (190, 154)], fill=accent_col, width=15, joint="curve")
     elif shape == "options":
         cx, cy = 128, 128
         for i in range(8):
@@ -94,10 +98,27 @@ make_tile(os.path.join(icon_dir, "settings.png"), obsidian, stroke, amber, "sett
 make_tile(os.path.join(icon_dir, "reboot.png"),   obsidian, stroke, amber, "reboot")
 make_tile(os.path.join(icon_dir, "power.png"),    obsidian, stroke, coral, "power")
 make_tile(os.path.join(icon_dir, "back.png"),     obsidian, stroke, stone, "back")
+make_tile(os.path.join(icon_dir, "limusic.png"),  obsidian, stroke, mint,  "music")
 PYEOF
 
 FONT_PATH="$FLEX_CFG_DIR/assets/fonts/OpenSans-Regular.ttf"
 [[ -f "$FONT_PATH" ]] || FONT_PATH="/usr/share/flex-launcher/assets/fonts/OpenSans-Regular.ttf"
+
+MAIN_APP_ENTRIES=()
+MAIN_APP_INDEX=1
+if flatpak info --system nl.jknaapen.fladder >/dev/null 2>&1; then
+    MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=Jellyfin;${ICON_DIR}/jellyfin.png;/usr/local/bin/launch-fladder")
+    MAIN_APP_INDEX=$((MAIN_APP_INDEX + 1))
+fi
+if command -v vacuumtube >/dev/null 2>&1 || [[ -x /opt/VacuumTube/vacuumtube ]] || command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; then
+    MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=YouTube;${ICON_DIR}/youtube.png;/usr/local/bin/launch-youtube")
+    MAIN_APP_INDEX=$((MAIN_APP_INDEX + 1))
+fi
+if command -v snap >/dev/null 2>&1 && snap list limusic >/dev/null 2>&1; then
+    MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=LiMusic;${ICON_DIR}/limusic.png;/usr/local/bin/launch-limusic")
+    MAIN_APP_INDEX=$((MAIN_APP_INDEX + 1))
+fi
+MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=Options;${ICON_DIR}/options.png;:submenu Options")
 
 cat > "$FLEX_CFG_DIR/config.ini" << EOF
 [General]
@@ -156,20 +177,19 @@ Enabled=false
 Hotkey1=#08;:back
 
 [Main]
-Entry1=Jellyfin;${ICON_DIR}/jellyfin.png;/usr/local/bin/launch-fladder
-Entry2=YouTube;${ICON_DIR}/youtube.png;/usr/local/bin/launch-youtube
-Entry3=Options;${ICON_DIR}/options.png;:submenu Options
+$(printf '%s\n' "${MAIN_APP_ENTRIES[@]}")
 
 [Options]
-Entry1=Nanoleaf LEDs;${ICON_DIR}/nanoleaf.png;/usr/local/bin/tv-nanoleaf
-Entry2=System Info;${ICON_DIR}/sysinfo.png;/usr/local/bin/tv-sysinfo
-Entry3=Wi-Fi;${ICON_DIR}/wifi.png;/usr/local/bin/tv-wifi
-Entry4=Audio & UI;${ICON_DIR}/settings.png;/usr/local/bin/tv-av-settings
-Entry5=Quick Controls;${ICON_DIR}/settings.png;/usr/local/bin/tv-overlay.py --toggle
-Entry6=Updates;${ICON_DIR}/settings.png;/usr/local/bin/tv-updates
-Entry7=Reboot;${ICON_DIR}/reboot.png;sudo /usr/bin/systemctl reboot
-Entry8=Power Off;${ICON_DIR}/power.png;sudo /usr/bin/systemctl poweroff
-Entry9=Back;${ICON_DIR}/back.png;:back
+Entry1=Apps;${ICON_DIR}/settings.png;/usr/local/bin/tv-app-store
+Entry2=Nanoleaf LEDs;${ICON_DIR}/nanoleaf.png;/usr/local/bin/tv-nanoleaf
+Entry3=System Info;${ICON_DIR}/sysinfo.png;/usr/local/bin/tv-sysinfo
+Entry4=Wi-Fi;${ICON_DIR}/wifi.png;/usr/local/bin/tv-wifi
+Entry5=Audio & UI;${ICON_DIR}/settings.png;/usr/local/bin/tv-av-settings
+Entry6=Quick Controls;${ICON_DIR}/settings.png;/usr/local/bin/tv-overlay.py --toggle
+Entry7=Updates;${ICON_DIR}/settings.png;/usr/local/bin/tv-updates
+Entry8=Reboot;${ICON_DIR}/reboot.png;sudo /usr/bin/systemctl reboot
+Entry9=Power Off;${ICON_DIR}/power.png;sudo /usr/bin/systemctl poweroff
+Entry10=Back;${ICON_DIR}/back.png;:back
 EOF
 
 cat > /etc/sudoers.d/tv-power << EOF

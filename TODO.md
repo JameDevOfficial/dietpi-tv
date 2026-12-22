@@ -1,7 +1,9 @@
 # New Features and fixes for later versions
 
 - [x] Keep Jellyfin server settings in the Jellyfin Desktop profile instead of installer config.
-- [ ] Add a curated app catalog for the current supported clients (Fladder/Jellyfin and VacuumTube or Chromium/YouTube, Limusic native version (beta));
+- [x] Add a remote-friendly app store where users select supported apps and explicitly install them; app installs use fixed admin operations and do not add passwordless sudo.
+- [x] Add optional LiMusic Desktop to the app store through the unofficial community-maintained ARM64 Snap; the Android app can control the Pi player, but this is not generic phone-audio casting and the sync relay is not an audio server.
+- [ ] Validate Snap installation, strict AppArmor confinement, Android linking, and audio playback on supported DietPi images. This does not imply an upstream Linux ARM64 Native beta is available.
 - [x] Add an in-app remote overlay for volume, LEDs, supported bass controls, zoom, keyboard, app hide, and app restart.
 - [x] Make the remote Back key return from Flex Launcher submenus.
 - [x] Detect letterboxed video and adapt Nanoleaf brightness for unused screen regions (optional per-region LED suppression; disabled by default).

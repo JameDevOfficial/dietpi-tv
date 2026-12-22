@@ -138,8 +138,42 @@ elif [[ -x /opt/VacuumTube/vacuumtube ]]; then
     /usr/local/bin/tv-vacuumtube-sponsorblock-default || true
     /opt/VacuumTube/vacuumtube --start-fullscreen --fullscreen --no-window-decorations --force-device-scale-factor=1 --no-sandbox "$@"
 else
-    chromium --kiosk --start-fullscreen --force-device-scale-factor=1 --app="https://www.youtube.com/tv" --user-agent="Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/85.0.4183.93 TV Safari/537.36" --ozone-platform=x11 --enable-features=VaapiVideoDecoder "$@"
+    CHROMIUM=""
+    if command -v chromium >/dev/null 2>&1; then
+        CHROMIUM=$(command -v chromium)
+    elif command -v chromium-browser >/dev/null 2>&1; then
+        CHROMIUM=$(command -v chromium-browser)
+    fi
+    if [[ -n "$CHROMIUM" ]]; then
+        "$CHROMIUM" --kiosk --start-fullscreen --force-device-scale-factor=1 --app="https://www.youtube.com/tv" --user-agent="Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/85.0.4183.93 TV Safari/537.36" --ozone-platform=x11 --enable-features=VaapiVideoDecoder "$@"
+    else
+        printf 'No supported YouTube client is installed. Open Options → Apps to install Chromium.\n' >&2
+        exit 127
+    fi
 fi
 EOF
+
+cat > /usr/local/bin/launch-limusic << 'EOF'
+#!/usr/bin/env bash
+export DISPLAY="${DISPLAY:-:0}"
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+APP_STATE="${XDG_RUNTIME_DIR}/tv-current-app"
+APP_STATE_VALUE="limusic|$$"
+printf '%s\n' "$APP_STATE_VALUE" > "$APP_STATE"
+cleanup() {
+    [[ -r "$APP_STATE" && "$(<"$APP_STATE")" == "$APP_STATE_VALUE" ]] && rm -f "$APP_STATE"
+}
+trap cleanup EXIT
+(
+    for _attempt in {1..80}; do
+        window=$(xdotool search --onlyvisible --name '.*[Ll]i[Mm]usic.*' 2>/dev/null | tail -n 1 || true)
+        if [[ -n "$window" ]] && wmctrl -ir "$window" -b add,fullscreen; then
+            exit 0
+        fi
+        sleep 0.25
+    done
+) &
+/usr/bin/snap run limusic "$@"
+EOF
 rm -f /usr/local/bin/launch-jellyfin /usr/local/bin/launch-kodi /usr/local/bin/launch-jellyfin-vue /usr/local/bin/launch-jellium
-chmod +x /usr/local/bin/launch-fladder /usr/local/bin/launch-youtube
+chmod +x /usr/local/bin/launch-fladder /usr/local/bin/launch-youtube /usr/local/bin/launch-limusic

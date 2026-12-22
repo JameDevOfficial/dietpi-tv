@@ -728,7 +728,7 @@ class ControlOverlay(tk.Tk):
 
     def restart_app(self):
         kind, pid = read_app_state()
-        if kind not in ("fladder", "youtube") or pid <= 0 or not self.target_window:
+        if kind not in ("fladder", "youtube", "limusic") or pid <= 0 or not self.target_window:
             self.status.configure(text="No tracked media app to restart")
             return
         command(["wmctrl", "-ic", str(self.target_window)])
@@ -752,6 +752,7 @@ class ControlOverlay(tk.Tk):
         executables = {
             "fladder": "/usr/local/bin/launch-fladder",
             "youtube": "/usr/local/bin/launch-youtube",
+            "limusic": "/usr/local/bin/launch-limusic",
         }
         executable = executables[launch_kind]
         try:
