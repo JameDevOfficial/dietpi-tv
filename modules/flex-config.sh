@@ -166,9 +166,10 @@ Entry2=System Info;${ICON_DIR}/sysinfo.png;/usr/local/bin/tv-sysinfo
 Entry3=Wi-Fi;${ICON_DIR}/wifi.png;/usr/local/bin/tv-wifi
 Entry4=Audio & UI;${ICON_DIR}/settings.png;/usr/local/bin/tv-av-settings
 Entry5=Quick Controls;${ICON_DIR}/settings.png;/usr/local/bin/tv-overlay.py --toggle
-Entry6=Reboot;${ICON_DIR}/reboot.png;sudo /usr/bin/systemctl reboot
-Entry7=Power Off;${ICON_DIR}/power.png;sudo /usr/bin/systemctl poweroff
-Entry8=Back;${ICON_DIR}/back.png;:back
+Entry6=Updates;${ICON_DIR}/settings.png;/usr/local/bin/tv-updates
+Entry7=Reboot;${ICON_DIR}/reboot.png;sudo /usr/bin/systemctl reboot
+Entry8=Power Off;${ICON_DIR}/power.png;sudo /usr/bin/systemctl poweroff
+Entry9=Back;${ICON_DIR}/back.png;:back
 EOF
 
 cat > /etc/sudoers.d/tv-power << EOF

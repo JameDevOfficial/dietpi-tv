@@ -149,8 +149,19 @@ The CEC bridge translates remote key codes into X11 key events through
 `xdotool` (directions, select, back, playback, and Tab/Shift+Tab on Blue/Red).
 The Home command sends Alt+F4 to close the active app. Fladder’s TV-mode remote
 behavior should be tested on the actual display and remote.
-`launch-youtube` prefers VacuumTube and falls back to Chromium kiosk mode. The
-Fladder and YouTube wrappers record the running app so the overlay can close and
+`launch-youtube` prefers VacuumTube and falls back to Chromium kiosk mode. Before
+launching VacuumTube, it runs a best-effort helper that enables the `sponsorblock`
+setting only when the standard, non-portable XDG config (or a lone legacy
+`state.json`) has no such key. Saved settings are preserved, including `false`;
+malformed files, symlinked config files, and profiles with both current and
+legacy files are left unchanged because installed VacuumTube versions can differ
+in their migration behavior. The setup does not upgrade an already-installed
+VacuumTube copy, so versions predating SponsorBlock support may ignore the
+setting. Portable profiles are not detected. This setting does not affect the
+Chromium fallback. When enabled, VacuumTube queries the external SponsorBlock
+service for segment information associated with YouTube video IDs.
+
+The Fladder and YouTube wrappers record the running app so the overlay can close and
 restart only the selected client. The Green CEC key toggles a compact topmost Tk panel;
 it is also available from Options → Quick Controls. Its keyboard navigates by
 arrows/OK and types into the previously active app window. It controls PipeWire
@@ -212,17 +223,40 @@ Installed version and repository metadata are stored under
 modules for checkout installs) under
 `/usr/local/lib/dietpi-tv-setup`. The update command therefore retains the
 existing installer's upgrade path for already-configured systems rather than
-removing existing setup features.
+removing existing setup features. Flex Options → Updates runs the existing
+read-only `--check-update` and `--check-update --pre-release` paths asynchronously.
+After a successful check for the selected channel, the user can explicitly
+confirm an apply. The apply task runs the existing `--update` path through
+`sudo -A` with a generated Tk askpass dialog and remote-navigable keyboard when
+sudo requests credentials; an authenticated sudo ticket may avoid another prompt. No passwordless sudoers
+entry is added. Before privilege escalation, it requires the canonical installer, askpass
+program, `sudo`, and every parent directory to be root-owned and not group/world
+writable. It uses a fixed argument vector, and the canonical updater still
+verifies the release checksum before running the downloaded full provisioner.
+
+The apply path passes the active non-root TV account to the downloaded installer
+and uses a dedicated non-interactive mode that selects that existing account
+without creating one. Before execution, the current updater checks a capability
+marker in the checksummed download; releases without the session-preservation
+mode are refused, avoiding accidental fallback to older `--non-interactive`
+defaults. That mode leaves existing TTY1 autostart configuration untouched
+instead of applying the ordinary non-interactive default. Sudo must already
+authorize the account; otherwise the operation fails without a wider privilege
+grant. The screen requires a second confirmation, shows installer
+output, and does not expose a cancel action because interrupting provisioning
+can leave the system partially configured. Release metadata is fetched again at
+apply time, so a mutable pre-release/nightly may differ from the earlier check.
 
 ## System changes and operational considerations
 
 The script installs system packages, downloads applications, may install
 Python `mss` with root pip, and writes files under `/etc`, `/usr/local`, and
 the target user's home. It may edit boot config, remove ALSA overrides and
-legacy LiMusic files, enable a systemd service, configure TTY1 autologin,
-replace user configuration, and recursively change ownership of the target
-home. Only the boot config gets an explicit backup attempt; there is no
-general rollback.
+legacy LiMusic files, enable a systemd service, configure TTY1 autologin during
+ordinary installs, replace user configuration, and recursively change
+ownership of the target home. In-app updates deliberately leave TTY1 autologin
+configuration unchanged but still run the full provisioning process. Only the
+boot config gets an explicit backup attempt; there is no general rollback.
 
 Treat installation as a privileged host change. Test on a recoverable device
 before using a system with important data. The Wi-Fi helper replaces saved

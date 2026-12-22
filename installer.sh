@@ -23,6 +23,10 @@ INSTALLER_VERSION="${INSTALLER_VERSION:-0.0.0-dev}"
 LOG_FILE="/var/log/dietpi-tv-setup.log"
 DIAG_FILE="/tmp/dietpi-tv-diagnostic.txt"
 NON_INTERACTIVE=false
+IN_APP_UPDATE=false
+PRESERVE_SESSION_SETTINGS=false
+SESSION_USER=""
+IN_APP_UPDATE_CAPABILITY="preserve-session-v1"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -35,7 +39,39 @@ log()  { echo -e "${BLUE}[INFO]${NC} $*" | tee -a "$LOG_FILE"; }
 ok()   { echo -e "${GREEN}[OK]${NC}   $*" | tee -a "$LOG_FILE"; }
 skip() { echo -e "${CYAN}[SKIP]${NC} $*" | tee -a "$LOG_FILE"; }
 warn() { echo -e "${YELLOW}[WARN]${NC} $*" | tee -a "$LOG_FILE"; }
-err()  { echo -e "${RED}[ERR]${NC}  $*" | tee -a "$LOG_FILE" >&2; }
+err() {
+    if [[ "${CHECK_UPDATE:-false}" == "true" ]]; then
+        printf '[ERR]  %s\n' "$*" >&2
+    else
+        echo -e "${RED}[ERR]${NC}  $*" | tee -a "$LOG_FILE" >&2
+    fi
+}
+
+valid_session_user() {
+    local username="${1:-}" uid
+    [[ "$username" =~ ^[A-Za-z0-9_.-]+$ && "$username" != -* ]] || return 1
+    uid=$(id -u "$username" 2>/dev/null) || return 1
+    [[ "$uid" =~ ^[0-9]+$ && "$uid" != "0" ]]
+}
+
+download_supports_session_preserving_update() {
+    grep -Fqx 'IN_APP_UPDATE_CAPABILITY="preserve-session-v1"' "$1"
+}
+
+verify_update_payload() {
+    local installer="$1" checksum_file="$2" expected_checksum actual_checksum
+    expected_checksum=$(awk 'NR == 1 { print $1 }' "$checksum_file")
+    actual_checksum=$(sha256sum "$installer" | awk '{ print $1 }')
+    if [[ ! "$expected_checksum" =~ ^[[:xdigit:]]{64}$ || "$expected_checksum" != "$actual_checksum" ]]; then
+        err "Checksum verification failed for release ${LATEST_TAG}."
+        return 1
+    fi
+    if [[ "$IN_APP_UPDATE" == "true" ]] \
+       && ! download_supports_session_preserving_update "$installer"; then
+        err "Release ${LATEST_VERSION} does not support session-preserving in-app updates. Use the interactive CLI update from an administrator terminal."
+        return 1
+    fi
+}
 
 resolve_github_repository() {
     local repository="${GITHUB_REPOSITORY:-}"
@@ -143,7 +179,7 @@ check_for_update() {
 update_installer() {
     local repository="$1"
     shift
-    local temporary_directory temporary_installer checksum_file expected_checksum actual_checksum installed_version="unknown"
+    local temporary_directory temporary_installer checksum_file installed_version="unknown"
     fetch_latest_release "$repository" "$USE_PRERELEASE" || return 1
     if [[ -r "$VERSION_DIR/VERSION" ]]; then
         installed_version=$(<"$VERSION_DIR/VERSION")
@@ -166,18 +202,23 @@ update_installer() {
         err "Could not download release ${LATEST_TAG}."
         return 1
     fi
-    expected_checksum=$(awk 'NR == 1 { print $1 }' "$checksum_file")
-    actual_checksum=$(sha256sum "$temporary_installer" | awk '{ print $1 }')
-    if [[ ! "$expected_checksum" =~ ^[[:xdigit:]]{64}$ || "$expected_checksum" != "$actual_checksum" ]]; then
+    if ! verify_update_payload "$temporary_installer" "$checksum_file"; then
         rm -rf "$temporary_directory"
-        err "Checksum verification failed for release ${LATEST_TAG}."
         return 1
     fi
     chmod 755 "$temporary_installer"
     local forwarded_args=() arg status
-    for arg in "$@"; do
-        [[ "$arg" == "--update" || "$arg" == "--update-nightly" || "$arg" == "--pre-release" ]] || forwarded_args+=("$arg")
-    done
+    if [[ "$IN_APP_UPDATE" == "true" ]]; then
+        forwarded_args=(
+            --non-interactive
+            --preserve-session-settings
+            "--session-user=${SESSION_USER}"
+        )
+    else
+        for arg in "$@"; do
+            [[ "$arg" == "--update" || "$arg" == "--update-nightly" || "$arg" == "--pre-release" || "$arg" == "--in-app-update" || "$arg" == --session-user=* ]] || forwarded_args+=("$arg")
+        done
+    fi
     if [[ "$LATEST_IS_PRERELEASE" == "true" ]]; then
         printf 'Starting DietPi TV setup pre-release %s...\n' "$LATEST_VERSION"
     else
@@ -289,16 +330,49 @@ for arg in "$@"; do
         --pre-release)
             USE_PRERELEASE=true
             ;;
+        --in-app-update)
+            IN_APP_UPDATE=true
+            ;;
+        --preserve-session-settings)
+            PRESERVE_SESSION_SETTINGS=true
+            ;;
+        --session-user=*)
+            SESSION_USER="${arg#--session-user=}"
+            ;;
     esac
 done
+
+if [[ "$IN_APP_UPDATE" == "true" ]]; then
+    if [[ "$UPDATE_REQUESTED" != "true" || "$CHECK_UPDATE" == "true" ]]; then
+        err "In-app update mode must be combined with --update or --update-nightly."
+        exit 2
+    fi
+    if ! valid_session_user "$SESSION_USER"; then
+        err "In-app update mode requires a valid existing non-root --session-user account."
+        exit 2
+    fi
+elif [[ -n "$SESSION_USER" ]]; then
+    if [[ "$PRESERVE_SESSION_SETTINGS" != "true" ]]; then
+        err "--session-user is only valid for in-app session-preserving updates."
+        exit 2
+    fi
+fi
+
+if [[ "$PRESERVE_SESSION_SETTINGS" == "true" ]]; then
+    if [[ "$NON_INTERACTIVE" != "true" ]] || ! valid_session_user "$SESSION_USER"; then
+        err "--preserve-session-settings requires --non-interactive and a valid existing non-root --session-user."
+        exit 2
+    fi
+fi
 
 if [[ "$CHECK_UPDATE" == "true" || "$UPDATE_REQUESTED" == "true" ]]; then
     if ! REPOSITORY=$(resolve_github_repository); then
         exit 1
     fi
     if [[ "$CHECK_UPDATE" == "true" ]]; then
-        check_for_update "$REPOSITORY"
-        exit $?
+        check_status=0
+        check_for_update "$REPOSITORY" || check_status=$?
+        exit "$check_status"
     fi
     update_installer "$REPOSITORY" "$@"
     exit $?
@@ -320,6 +394,7 @@ source "$MODULE_DIR/client-tests.sh"
 source "$MODULE_DIR/shared-ui.sh"
 source "$MODULE_DIR/nanoleaf.sh"
 source "$MODULE_DIR/wifi-and-screens.sh"
+source "$MODULE_DIR/update-screen.sh"
 source "$MODULE_DIR/launchers.sh"
 source "$MODULE_DIR/control-overlay.sh"
 source "$MODULE_DIR/flex-config.sh"

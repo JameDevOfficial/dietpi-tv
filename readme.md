@@ -26,6 +26,18 @@ information, and optional Nanoleaf ambient lighting.
 - HDMI-CEC remote mapping with a Green-button in-app overlay for quick volume,
   Nanoleaf, zoom, a full on-screen keyboard, detailed audio settings, app controls,
   and read-only CPU/RAM/SoC telemetry.
+- Flex Options → Updates checks stable/pre-release availability and can apply a
+  selected update after explicit confirmation and sudo authorization.
+
+For a standard, non-portable VacuumTube profile, the launcher enables
+SponsorBlock only when the setting is absent and the config files are
+unambiguous. Existing values—including `false`—are preserved; established
+profiles often already contain VacuumTube's saved default `false`, so they stay
+opted out. The Chromium fallback is not integrated. SponsorBlock requires a
+VacuumTube version with support (v1.4.0 or later); setup does not upgrade an
+already-installed VacuumTube copy, and portable profiles are not handled. When
+enabled, VacuumTube contacts the external SponsorBlock service for segment data
+associated with YouTube video IDs.
 
 The overlay works in the X11 session while Fladder or YouTube remains running.
 Use the remote's Green button or Options → Quick Controls to open it; the
@@ -62,11 +74,11 @@ commands are:
 sudo bash ./install.sh
 sudo bash ./install.sh --non-interactive
 sudo bash ./install.sh --diagnose
-sudo bash ./install.sh --version
-sudo bash ./install.sh --check-update
+bash ./install.sh --version
+bash ./install.sh --check-update
 sudo bash ./install.sh --update
 sudo bash ./install.sh --update-nightly
-sudo bash ./install.sh --check-update --pre-release
+bash ./install.sh --check-update --pre-release
 sudo bash ./install.sh --update --pre-release
 ```
 
@@ -85,8 +97,20 @@ prompts. Pre-releases are opt-in with `--pre-release`; use
 `--update-nightly` to directly install the rolling nightly build. Add
 `--non-interactive` to that command to skip prompts. Ordinary updates remain on
 the stable channel. Source checkouts need `TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO`
-for update commands
-unless an `origin` remote can be detected.
+for update commands unless an `origin` remote can be detected. Flex Options →
+Updates checks the selected channel first, then offers an explicit Apply action.
+Apply uses `sudo -A` and a graphical password dialog with a remote-navigable
+on-screen keyboard when sudo requests credentials; a cached sudo ticket may mean
+no dialog appears. The active TV
+account must already be authorized to run the command through sudo. No
+passwordless updater sudo rule is installed. The UI invokes the existing
+checksum-verifying updater, which re-checks the release before downloading and
+running the full provisioning installer. It refuses releases that do not include
+the session-preserving update capability. The active TV account is preserved,
+existing TTY1 autostart settings are left unchanged, and the operation cannot be
+safely canceled once started. Keep the device powered on. If sudo authorization
+is unavailable or the selected release is too old for this mode, use the
+interactive administrator CLI update flow instead.
 
 ## Platform assumptions
 
@@ -109,9 +133,9 @@ TV_SETUP_GITHUB_REPOSITORY=OWNER/REPO ./build-installer.sh dist/install.sh
 bash -n dist/install.sh
 ```
 
-Run `python3 -m unittest discover -s tests -v` for synthetic Nanoleaf and overlay
-telemetry checks (the Nanoleaf tests require NumPy). These tests do not replace
-hardware validation.
+Run `python3 -m unittest discover -s tests -v` for synthetic Nanoleaf, overlay,
+update-screen, and updater-argument checks (the Nanoleaf tests require NumPy).
+These tests do not replace hardware validation.
 
 Git tags are the stable-release version source; there is no separate stable
 version file. Commit and push the source changes, then tag the commit you want to
