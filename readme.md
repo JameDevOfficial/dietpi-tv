@@ -11,8 +11,9 @@ information, and optional Nanoleaf ambient lighting.
 ## Features
 
 - **Options → Apps** is a remote-friendly app store for choosing and installing
-  supported clients. It offers Fladder for Jellyfin, Chromium for YouTube, and
-  LiMusic Desktop through an unofficial, community-maintained ARM64 Snap. LiMusic
+  supported clients and receivers. It offers Fladder for Jellyfin, Chromium for
+  YouTube, LiMusic Desktop through an unofficial community ARM64 Snap, and an
+  optional Bluetooth A2DP receiver for generic phone audio. LiMusic
   requires `snapd` and working strict AppArmor confinement; it has not yet been
   validated on every supported DietPi image.
 - Install requires an explicit confirmation and administrator authorization
@@ -23,9 +24,10 @@ information, and optional Nanoleaf ambient lighting.
   when available. Installed LiMusic Desktop appears as a **LiMusic** tile. Link
   the Android app to the Pi's desktop player to control playback; the Pi plays
   its own audio. This is not generic phone-audio casting. Listen Together's sync
-  relay carries playback state, not audio.
-  Setup updates preserve installed apps and do not install apps the user did not
-  select.
+  relay carries playback state, not audio. Bluetooth Audio uses BlueZ and
+  PipeWire; open its **Bluetooth Audio** tile and use Bluetooth Manager to pair
+  your phone. The Pi is not made permanently discoverable. Setup updates preserve
+  installed apps and do not install apps the user did not select.
 - Setup removes the retired Jellyfin Desktop, Kodi, and Jellium clients and their
   launchers while preserving shared dependencies and per-user app data.
 - X11/Openbox/Picom and PipeWire/WirePlumber, targeting 1920×1080.
@@ -94,15 +96,25 @@ bash ./install.sh --check-update --pre-release
 sudo bash ./install.sh --update --pre-release
 ```
 
-Installation requires root and modifies the host. Media clients are optional:
-use Flex Options → Apps to select and install Fladder, Chromium for YouTube,
-and/or LiMusic Desktop after setup. LiMusic uses an unofficial community ARM64
-Snap; installing it may add `snapd` and enable `snapd.socket`. The install is
-refused unless Snap reports strict AppArmor confinement. DietPi/kernel/AppArmor
-support and actual playback should be validated on the target Pi. If `snapd` was
-just installed and confinement is not ready, reboot and retry. The app store
-requires existing sudo authorization for the TV account when prompted; it adds
-no passwordless install rule. It does not yet remove apps. Setup removes the
+Installation requires root and modifies the host. Media clients and Bluetooth
+Audio are optional: use Flex Options → Apps to select and install Fladder,
+Chromium for YouTube, LiMusic Desktop, and/or Bluetooth Audio after setup.
+Bluetooth Audio installs BlueZ, PipeWire's Bluetooth plugin, and Blueman; restart
+the TV session once after installation so WirePlumber loads the plugin (Options
+→ Audio & UI → Restart TV session). Then open its launcher and use Bluetooth
+Manager to pair the phone. Enable discoverability
+only while pairing; the setup does not leave it permanently enabled. The opted-in
+BlueZ service remains enabled at boot, and previously paired phones may reconnect.
+Bluetooth A2DP is intended to receive system audio from compatible Android and
+iOS devices; pairing, routing to the TV output, and reconnect behavior still
+need target testing. Latency may make it unsuitable for video lip-sync. See the
+[WirePlumber Bluetooth documentation](https://pipewire.pages.freedesktop.org/wireplumber/daemon/configuration/bluetooth.html). LiMusic uses an unofficial community ARM64 Snap; installing it
+may add `snapd` and enable `snapd.socket`. The install is refused unless Snap
+reports strict AppArmor confinement. DietPi/kernel/AppArmor support and actual
+playback should be validated on the target Pi. If `snapd` was just installed
+and confinement is not ready, reboot and retry. The app store requires existing
+sudo authorization for the TV account when prompted; it adds no passwordless
+install rule. It does not yet remove apps. Setup removes the
 retired Jellyfin Desktop Flatpak, Kodi packages, Jellium files/installer, and
 their launchers, while leaving shared apt dependencies and per-user app data
 untouched.
@@ -186,6 +198,10 @@ runs it directly. Chromium is likewise optional in the app store and provides
 the **YouTube** tile; the launcher prefers an existing VacuumTube installation
 and otherwise runs Chromium in TV mode. LiMusic Desktop is offered as an
 unofficial community-maintained ARM64 Snap, not an upstream Linux ARM64 release.
+Bluetooth Audio is an optional A2DP receiver: open the Bluetooth Audio launcher
+and Bluetooth Manager, then pair the phone (make the Pi discoverable only during
+pairing). It can receive general phone audio, unlike Google Cast, which only
+works with compatible sender apps.
 The Android app can link to and control the desktop player on the Pi; the Pi
 plays the audio. This is not generic phone-audio casting. Listen Together relays
 playback state, not audio. LiMusic

@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 FLADDER_ID = "nl.jknaapen.fladder"
-APP_IDS = ("fladder", "youtube", "limusic")
+APP_IDS = ("fladder", "youtube", "limusic", "bluetooth")
 
 
 def is_installed(app_id):
@@ -22,6 +22,31 @@ def is_installed(app_id):
         ).returncode == 0
     if app_id == "youtube":
         return any(shutil.which(name) for name in ("chromium", "chromium-browser"))
+    if app_id == "bluetooth":
+        packages = ("bluez", "libspa-0.2-bluetooth", "blueman")
+        packages_installed = all(
+            subprocess.run(
+                ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status}", package],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                check=False,
+                timeout=10,
+            ).stdout.strip() == "installed"
+            for package in packages
+        )
+        if not packages_installed:
+            return False
+        return all(
+            subprocess.run(
+                ["/usr/bin/systemctl", action, "--quiet", "bluetooth.service"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=10,
+            ).returncode == 0
+            for action in ("is-enabled", "is-active")
+        )
     if app_id == "limusic" and os.path.isfile("/usr/bin/snap"):
         try:
             return subprocess.run(
@@ -59,6 +84,12 @@ def install_app(app_id):
             ["/usr/bin/apt-get", "update"],
             ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends", "chromium"],
         )
+    elif app_id == "bluetooth":
+        commands = (
+            ["/usr/bin/apt-get", "update"],
+            ["/usr/bin/apt-get", "install", "-y", "--no-install-recommends", "bluez", "libspa-0.2-bluetooth", "blueman"],
+            ["/usr/bin/systemctl", "enable", "--now", "bluetooth.service"],
+        )
     elif app_id == "limusic":
         commands = []
         if not os.path.isfile("/usr/bin/snap"):
@@ -93,6 +124,8 @@ def install_app(app_id):
         print(f"The package manager did not report {app_id} as installed.", file=sys.stderr, flush=True)
         return False
     print(f"Installed {app_id}.", flush=True)
+    if app_id == "bluetooth":
+        print("Restart the TV session once so WirePlumber loads the newly installed Bluetooth plugin.", flush=True)
     return True
 
 
@@ -102,7 +135,7 @@ def main(argv=None):
         print(json.dumps(installed_apps(), sort_keys=True))
         return 0
     if not argv or argv[0] != "--install" or len(argv) < 2:
-        print("Usage: tv-app-store-admin --status | --install fladder [youtube] [limusic]", file=sys.stderr)
+        print("Usage: tv-app-store-admin --status | --install fladder [youtube] [limusic] [bluetooth]", file=sys.stderr)
         return 2
     if os.geteuid() != 0:
         print("App installation must run with administrator authorization.", file=sys.stderr)
@@ -152,6 +185,7 @@ APPS = (
     ("fladder", "Jellyfin · Fladder", "Native Jellyfin client installed from Flathub."),
     ("youtube", "YouTube · Chromium", "Chromium TV mode. Existing VacuumTube installs remain preferred by the YouTube launcher."),
     ("limusic", "LiMusic Desktop · Android link", "Unofficial community ARM64 Snap of LiMusic Desktop. Link the Android app to control this Pi's player; this is not generic phone-audio casting. Audio plays on the Pi. Requires snapd and strict AppArmor confinement. Listen Together syncs playback state, not audio."),
+    ("bluetooth", "Bluetooth Audio · A2DP", "Receive phone audio over Bluetooth A2DP. Installs BlueZ, PipeWire Bluetooth, and Blueman. Restart the TV session after install; pair with discoverability enabled only briefly."),
 )
 
 
@@ -228,7 +262,7 @@ def replace_main_entries(config_path, installed):
     except StopIteration as error:
         raise RuntimeError("Could not locate the Flex Launcher Main menu section.") from error
 
-    app_commands = {"/usr/local/bin/launch-fladder", "/usr/local/bin/launch-youtube", "/usr/local/bin/launch-limusic", ":submenu Options"}
+    app_commands = {"/usr/local/bin/launch-fladder", "/usr/local/bin/launch-youtube", "/usr/local/bin/launch-limusic", "/usr/local/bin/launch-bluetooth-audio", ":submenu Options"}
     custom_entries = []
     other_lines = []
     for line in lines[start + 1:end]:
@@ -249,6 +283,9 @@ def replace_main_entries(config_path, installed):
         next_index += 1
     if installed.get("limusic"):
         entries.append(f"Entry{next_index}=LiMusic;{icon_dir / 'limusic.png'};/usr/local/bin/launch-limusic")
+        next_index += 1
+    if installed.get("bluetooth"):
+        entries.append(f"Entry{next_index}=Bluetooth Audio;{icon_dir / 'bluetooth.png'};/usr/local/bin/launch-bluetooth-audio")
         next_index += 1
     for entry in custom_entries:
         entries.append(f"Entry{next_index}={entry}")

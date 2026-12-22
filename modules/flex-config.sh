@@ -12,7 +12,7 @@ fi
 [[ -s "$ICON_DIR/youtube.png" ]]  || curl -fsSL "https://upload.wikimedia.org/wikipedia/commons/thumb/0/09/YouTube_full-color_icon_%282017%29.svg/512px-YouTube_full-color_icon_%282017%29.svg.png" -o "$ICON_DIR/youtube.png" 2>/dev/null || true
 
 # Regenerate cohesive Obsidian & Warm Amber pill icons for all Options tiles
-rm -f "$ICON_DIR"/{options,nanoleaf,sysinfo,wifi,settings,reboot,power,back,jellium,fladder,limusic}.png
+rm -f "$ICON_DIR"/{options,nanoleaf,sysinfo,wifi,settings,reboot,power,back,jellium,fladder,limusic,bluetooth}.png
 python3 - "$ICON_DIR" << 'PYEOF'
 import math, os, sys
 from PIL import Image, ImageDraw
@@ -34,6 +34,10 @@ def make_tile(path, bg_fill, border_col, accent_col, shape):
         draw.ellipse([76, 148, 124, 196], fill=ivory)
         draw.ellipse([150, 130, 198, 178], fill=ivory)
         draw.line([(116, 172), (116, 64), (190, 82), (190, 154)], fill=accent_col, width=15, joint="curve")
+    elif shape == "bluetooth":
+        draw.line([(128, 48), (128, 208)], fill=accent_col, width=14)
+        draw.line([(128, 48), (184, 96), (76, 160)], fill=ivory, width=14, joint="curve")
+        draw.line([(128, 208), (184, 160), (76, 96)], fill=ivory, width=14, joint="curve")
     elif shape == "options":
         cx, cy = 128, 128
         for i in range(8):
@@ -99,6 +103,7 @@ make_tile(os.path.join(icon_dir, "reboot.png"),   obsidian, stroke, amber, "rebo
 make_tile(os.path.join(icon_dir, "power.png"),    obsidian, stroke, coral, "power")
 make_tile(os.path.join(icon_dir, "back.png"),     obsidian, stroke, stone, "back")
 make_tile(os.path.join(icon_dir, "limusic.png"),  obsidian, stroke, mint,  "music")
+make_tile(os.path.join(icon_dir, "bluetooth.png"), obsidian, stroke, mint,  "bluetooth")
 PYEOF
 
 FONT_PATH="$FLEX_CFG_DIR/assets/fonts/OpenSans-Regular.ttf"
@@ -116,6 +121,14 @@ if command -v vacuumtube >/dev/null 2>&1 || [[ -x /opt/VacuumTube/vacuumtube ]] 
 fi
 if command -v snap >/dev/null 2>&1 && snap list limusic >/dev/null 2>&1; then
     MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=LiMusic;${ICON_DIR}/limusic.png;/usr/local/bin/launch-limusic")
+    MAIN_APP_INDEX=$((MAIN_APP_INDEX + 1))
+fi
+if dpkg-query -W -f='${db:Status-Status}' bluez 2>/dev/null | grep -qx 'installed' \
+   && dpkg-query -W -f='${db:Status-Status}' libspa-0.2-bluetooth 2>/dev/null | grep -qx 'installed' \
+   && dpkg-query -W -f='${db:Status-Status}' blueman 2>/dev/null | grep -qx 'installed' \
+   && systemctl is-enabled --quiet bluetooth.service \
+   && systemctl is-active --quiet bluetooth.service; then
+    MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=Bluetooth Audio;${ICON_DIR}/bluetooth.png;/usr/local/bin/launch-bluetooth-audio")
     MAIN_APP_INDEX=$((MAIN_APP_INDEX + 1))
 fi
 MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=Options;${ICON_DIR}/options.png;:submenu Options")
@@ -188,8 +201,8 @@ Entry5=Audio & UI;${ICON_DIR}/settings.png;/usr/local/bin/tv-av-settings
 Entry6=Quick Controls;${ICON_DIR}/settings.png;/usr/local/bin/tv-overlay.py --toggle
 Entry7=Updates;${ICON_DIR}/settings.png;/usr/local/bin/tv-updates
 Entry8=Reboot;${ICON_DIR}/reboot.png;sudo /usr/bin/systemctl reboot
-Entry9=Power Off;${ICON_DIR}/power.png;sudo /usr/bin/systemctl poweroff
-Entry10=Back;${ICON_DIR}/back.png;:back
+Entry10=Power Off;${ICON_DIR}/power.png;sudo /usr/bin/systemctl poweroff
+Entry11=Back;${ICON_DIR}/back.png;:back
 EOF
 
 cat > /etc/sudoers.d/tv-power << EOF

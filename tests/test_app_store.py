@@ -75,6 +75,9 @@ class AppStoreTests(unittest.TestCase):
                 "youtube",
             ],
         )
+        self.assertEqual(
+            APP_STORE.build_install_command(["bluetooth"])[-1], "bluetooth"
+        )
         for requested in ([], ["unknown"], ["fladder", "fladder"]):
             with self.subTest(requested=requested), self.assertRaises(ValueError):
                 APP_STORE.build_install_command(requested)
@@ -107,6 +110,82 @@ class AppStoreTests(unittest.TestCase):
             ),
         ):
             self.assertTrue(ADMIN.is_installed("youtube"))
+
+    def test_bluetooth_receiver_installs_fixed_pipewire_bluez_stack(self):
+        commands = []
+        with (
+            patch.object(
+                ADMIN,
+                "run",
+                side_effect=lambda command: commands.append(command) or True,
+            ),
+            patch.object(ADMIN, "is_installed", return_value=True),
+        ):
+            self.assertTrue(ADMIN.install_app("bluetooth"))
+        self.assertEqual(
+            commands,
+            [
+                ["/usr/bin/apt-get", "update"],
+                [
+                    "/usr/bin/apt-get",
+                    "install",
+                    "-y",
+                    "--no-install-recommends",
+                    "bluez",
+                    "libspa-0.2-bluetooth",
+                    "blueman",
+                ],
+                ["/usr/bin/systemctl", "enable", "--now", "bluetooth.service"],
+            ],
+        )
+
+    def test_bluetooth_receiver_status_requires_packages_and_active_service(self):
+        with patch.object(
+            ADMIN.subprocess,
+            "run",
+            side_effect=[
+                types.SimpleNamespace(returncode=0, stdout="installed")
+                for _ in range(3)
+            ]
+            + [types.SimpleNamespace(returncode=0) for _ in range(2)],
+        ) as run:
+            self.assertTrue(ADMIN.is_installed("bluetooth"))
+        self.assertEqual(
+            [call.args[0][-1] for call in run.call_args_list],
+            [
+                "bluez",
+                "libspa-0.2-bluetooth",
+                "blueman",
+                "bluetooth.service",
+                "bluetooth.service",
+            ],
+        )
+
+    def test_bluetooth_receiver_is_not_installed_when_service_is_disabled(self):
+        with patch.object(
+            ADMIN.subprocess,
+            "run",
+            side_effect=[
+                types.SimpleNamespace(returncode=0, stdout="installed")
+                for _ in range(3)
+            ]
+            + [types.SimpleNamespace(returncode=1)],
+        ):
+            self.assertFalse(ADMIN.is_installed("bluetooth"))
+
+    def test_bluetooth_launcher_shell_payload_is_valid(self):
+        match = re.search(
+            r"cat > /usr/local/bin/launch-bluetooth-audio << 'EOF'\n(.*?)\nEOF",
+            (ROOT / "modules" / "launchers.sh").read_text(),
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        result = subprocess.run(
+            ["bash", "-n"], input=match.group(1), text=True, capture_output=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("blueman-applet", match.group(1))
+        self.assertIn("blueman-manager", match.group(1))
 
     def test_limusic_installs_snapd_and_fixed_strict_snap_package(self):
         commands = []
@@ -303,6 +382,27 @@ class AppStoreTests(unittest.TestCase):
             result = config.read_text(encoding="utf-8")
         self.assertIn("Entry1=LiMusic;", result)
         self.assertIn("/usr/local/bin/launch-limusic", result)
+        self.assertIn("Entry2=Options;", result)
+
+    def test_launcher_refresh_adds_bluetooth_audio_tile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.ini"
+            config.write_text(
+                "[Main]\nEntry1=Options;x;:submenu Options\n[Options]\n",
+                encoding="utf-8",
+            )
+            APP_STORE.replace_main_entries(
+                config,
+                {
+                    "fladder": False,
+                    "youtube": False,
+                    "limusic": False,
+                    "bluetooth": True,
+                },
+            )
+            result = config.read_text(encoding="utf-8")
+        self.assertIn("Entry1=Bluetooth Audio;", result)
+        self.assertIn("/usr/local/bin/launch-bluetooth-audio", result)
         self.assertIn("Entry2=Options;", result)
 
     def test_launcher_refresh_rejects_a_symlinked_config(self):

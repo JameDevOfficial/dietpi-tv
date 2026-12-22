@@ -153,6 +153,24 @@ else
 fi
 EOF
 
+cat > /usr/local/bin/launch-bluetooth-audio << 'EOF'
+#!/usr/bin/env bash
+export DISPLAY="${DISPLAY:-:0}"
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+/usr/bin/blueman-applet >/dev/null 2>&1 &
+(
+    for _attempt in {1..40}; do
+        window=$(xdotool search --onlyvisible --name '.*[Bb]luetooth.*' 2>/dev/null | tail -n 1 || true)
+        if [[ -n "$window" ]] && wmctrl -ir "$window" -b add,fullscreen; then
+            exit 0
+        fi
+        sleep 0.25
+    done
+) &
+sleep 1
+exec /usr/bin/blueman-manager "$@"
+EOF
+
 cat > /usr/local/bin/launch-limusic << 'EOF'
 #!/usr/bin/env bash
 export DISPLAY="${DISPLAY:-:0}"
@@ -176,4 +194,4 @@ trap cleanup EXIT
 /usr/bin/snap run limusic "$@"
 EOF
 rm -f /usr/local/bin/launch-jellyfin /usr/local/bin/launch-kodi /usr/local/bin/launch-jellyfin-vue /usr/local/bin/launch-jellium
-chmod +x /usr/local/bin/launch-fladder /usr/local/bin/launch-youtube /usr/local/bin/launch-limusic
+chmod +x /usr/local/bin/launch-fladder /usr/local/bin/launch-youtube /usr/local/bin/launch-limusic /usr/local/bin/launch-bluetooth-audio

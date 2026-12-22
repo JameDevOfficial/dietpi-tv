@@ -34,12 +34,15 @@ The script performs these phases in source order:
    Flatpak. Media clients are not base dependencies. Installs Python `mss` if
    absent; configures groups, Nanoleaf udev access, a runtime directory, and Xorg.
 5. **Launcher and app store** — installs Flex Launcher and the remote-friendly
-   app store. Fladder (Flathub), Chromium (Debian packages), and LiMusic Desktop
-   (unofficial community ARM64 Snap) are optional and installed only after
-   explicit selection and confirmation. LiMusic may install `snapd` and requires
-   strict AppArmor confinement. The YouTube wrapper still prefers an existing
-   VacuumTube install. Retired Jellyfin Desktop, Kodi, and Jellium apps are
-   removed while shared dependencies and per-user data are left in place.
+   app store. Fladder (Flathub), Chromium (Debian packages), LiMusic Desktop
+   (unofficial community ARM64 Snap), and Bluetooth Audio (BlueZ + PipeWire
+   Bluetooth + Blueman) are optional and installed only after explicit selection
+   and confirmation. LiMusic may install `snapd` and requires strict AppArmor
+   confinement. Bluetooth Manager is launched on demand from its app tile; enable
+   adapter discoverability only while pairing, as the setup does not leave it
+   enabled. The YouTube wrapper still prefers an existing VacuumTube install.
+   Retired Jellyfin Desktop, Kodi, and Jellium apps are removed while shared
+   dependencies and per-user data are left in place.
 6. **Shared UI and Nanoleaf** — writes `/usr/local/lib/tv_ui.py`, the common
    Tk widget/theme module, then writes the Nanoleaf daemon and its fullscreen
    control screen.
@@ -196,11 +199,16 @@ system/network details from procfs, sysfs, `ip`, `iw`, `xrandr`, and USB
 enumeration.
 
 The runtime app store installs Fladder from Flathub, Chromium from the
-configured Debian repositories, or LiMusic Desktop from an unofficial,
-community-maintained ARM64 Snap, only after the user selects apps and confirms.
+configured Debian repositories, LiMusic Desktop from an unofficial,
+community-maintained ARM64 Snap, or Bluetooth Audio support, only after the user
+selects apps and confirms.
 LiMusic installation may install `snapd` and enable `snapd.socket`; it proceeds
 only when `snap debug confinement` reports `strict`. Snap/AppArmor support and
-playback still require validation on supported DietPi images. The Android app
+playback still require validation on supported DietPi images. Bluetooth Audio
+installs BlueZ, WirePlumber's PipeWire Bluetooth plugin, and Blueman for pairing;
+Bluetooth A2DP can receive general phone audio, unlike app-specific Google Cast.
+The adapter is not made permanently discoverable. Bluetooth routing and latency
+still need validation on target hardware. The Android app
 can link to and control the desktop player on the Pi, which plays the audio;
 this is not generic phone-audio casting. Listen Together's sync relay carries
 playback state, not audio. The store uses
@@ -279,7 +287,9 @@ The setup installs base system packages, may install Python `mss` with root
 pip, and writes files under `/etc`, `/usr/local`, and
 the target user's home. It may edit boot config, remove ALSA overrides and
 legacy LiMusic files, install optional `snapd` and enable its socket when the
-user requests LiMusic from the app store, configure TTY1 autologin during
+user requests LiMusic, or install BlueZ and enable its system service when the
+user requests Bluetooth Audio. Bluetooth discoverability is not enabled by
+setup. The setup may also configure TTY1 autologin during
 ordinary installs, replace user configuration, and recursively change
 ownership of the target home. In-app updates deliberately leave TTY1 autologin
 configuration unchanged but still run the full provisioning process. Only the
