@@ -12,7 +12,8 @@ hardware checks separately from implementation or host-side test results.
   order, generated paths, and compatibility with earlier installs. Search
   consumers before moving an entry point.
 - `tv_surface.Deck` handles shared TV layouts; callers own D-pad actions and
-  Back behavior. `tv_ui.py` still supplies the Nanoleaf studio. Keep focus
+  Back behavior. `tv_ui.py` still supplies the Nanoleaf studio; the overlay's
+  Nanoleaf Deck and Bluetooth media controls are separate. Keep focus
   visible and check controls with the remote at viewing distance.
 - Audio, app launching, and Bluetooth playback run in the TV session. LiMusic
   builds as the non-root TV account. Keep reviewed system install operations

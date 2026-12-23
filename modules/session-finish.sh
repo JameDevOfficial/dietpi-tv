@@ -59,7 +59,6 @@ sleep 1
 
 picom --backend xrender --unredir-if-possible --no-fading-openclose -b
 unclutter -idle 1 -root &
-/usr/local/bin/cec-x11-bridge.py &
 
 # Start Nanoleaf USB screen-mirror daemon in background
 (
@@ -69,8 +68,48 @@ unclutter -idle 1 -root &
     done
 ) &
 
+# Keep Quick Controls ready even when Bluetooth is unavailable. The overlay's
+# per-display lock also covers the Green key's on-demand startup path.
+stop_child() {
+    if [[ -n "$1" ]]; then
+        kill "$1" 2>/dev/null || true
+        wait "$1" 2>/dev/null || true
+    fi
+}
+
+overlay_supervisor=
+launcher_pid=
+cleanup_overlay() {
+    stop_child "$overlay_supervisor"
+    /usr/local/bin/tv-overlay.py --stop
+    stop_child "$launcher_pid"
+}
+trap cleanup_overlay EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+session_pid=$$
+(
+    overlay_child=
+    trap 'stop_child "$overlay_child"; exit 0' HUP INT TERM
+    while kill -0 "$session_pid" 2>/dev/null; do
+        /usr/local/bin/tv-overlay.py --daemon &
+        overlay_child=$!
+        wait "$overlay_child"
+        sleep 2 &
+        overlay_child=$!
+        wait "$overlay_child"
+    done
+) &
+overlay_supervisor=$!
+
+/usr/local/bin/cec-x11-bridge.py &
+
 while true; do
-    flex-launcher -d
+    flex-launcher -d &
+    launcher_pid=$!
+    wait "$launcher_pid"
+    launcher_pid=
     sleep 1
 done
 EOF

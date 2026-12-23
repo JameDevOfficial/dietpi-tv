@@ -39,17 +39,18 @@ readable focus and predictable navigation from TV viewing distance; see
 [Apple's remote guidance](https://developer.apple.com/design/human-interface-guidelines/remotes)
 and [Android TV navigation](https://developer.android.com/design/ui/tv/guides/foundations/navigation-on-tv).
 
-The Audio & UI wallpaper picker previews seven palettes that recolor the
-original aurora artwork. After confirmation, `tv_wallpaper.py` atomically
+The Audio & UI wallpaper picker previews eight palettes, including Orange
+Aurora, recoloring the original aurora artwork and menu accents. After confirmation, `tv_wallpaper.py` atomically
 updates the `[Background]` settings in the TV user's
 `~/.config/flex-launcher/config.ini`. Flex reloads
 on exit from Audio & UI after a successful save.
 
 The CEC bridge translates remote actions to X11 keys. Back is Backspace in
 Flex (`:back`) and Escape elsewhere; Home closes the active window. The
-topmost side panel toggles with Green and is also available from Flex. Its
-keyboard targets the previously active window. The Fladder and YouTube
-wrappers record the active app for hide/restart. The read-only stats sample
+The topmost side panel toggles with Green and is also available from Flex. It
+provides Nanoleaf Deck, Bluetooth playback metadata/controls, and app
+hide/restore/restart. The keyboard targets the previously active window. The
+Fladder and YouTube wrappers record the active app. The read-only stats sample
 aggregate CPU utilization, RAM, and SoC temperature; unavailable readings
 display as `N/A`.
 
@@ -64,12 +65,11 @@ restart on the target device.
 
 ## Apps and pairing
 
-The app catalog installs only selected entries after confirmation. The
-root-owned helper exposes fixed operations through `sudo -A`, with graphical
-askpass when sudo needs credentials. App installation and update authorization
-use existing sudo policy; neither adds passwordless sudo. Full provisioning
-preserves optional apps. The menu exposes installed clients; the store does
-not remove apps.
+The app catalog installs selected entries after confirmation and supports
+hiding/restoring tiles. Its root-owned helper exposes fixed operations through
+`sudo -A`, with graphical askpass when sudo needs credentials; it adds no
+passwordless sudo. Removal is limited to supported items: Bluetooth Audio,
+YouTube, and Fladder are hide-only. Full provisioning preserves optional apps.
 
 - **Fladder / YouTube:** Fladder is the Flathub ARM64 system Flatpak
   `nl.jknaapen.fladder`. The wrapper requests the X11 fullscreen state without
@@ -93,6 +93,8 @@ not remove apps.
   matching codes. Finish, cancel, expiry, and screen exit end pairing. WirePlumber
   does not take over Bluetooth endpoints when the BlueALSA receiver is enabled.
 - **VLC:** installed only when selected in the catalog.
+- **Photos:** fullscreen slideshow from a selected local folder; removable USB
+  media must already be mounted.
 
 Full provisioning retires Jellyfin Desktop, Kodi, and Jellium launchers and
 install artifacts while preserving per-user media data and shared dependencies.

@@ -70,13 +70,18 @@ verify_update_payload() {
         err "The checked installer has changed. Check the channel again before applying."
         return 1
     fi
+    # build-installer.sh replaces the marked source block with one literal assignment.
+    # Stop at the end of the version header so bundled code cannot stand in for it.
     if [[ -n "${CHECKED_VERSION:-}" ]] && ! awk -v version="$CHECKED_VERSION" '
-        $0 == "# BEGIN BUILT VERSION" {
-            if (getline && $0 == "INSTALLER_VERSION=\"" version "\"" &&
-                getline && $0 == "# END BUILT VERSION") found = 1
+        /^INSTALLER_VERSION=/ {
+            count++
+            matches = ($0 == "INSTALLER_VERSION=\"" version "\"")
+        }
+        /^LOG_FILE=/ {
+            header_end = 1
             exit
         }
-        END { exit !found }
+        END { exit !(header_end && count == 1 && matches) }
     ' "$installer"; then
         err "The downloaded installer does not match the checked version. Check the channel again before applying."
         return 1

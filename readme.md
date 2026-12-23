@@ -30,15 +30,16 @@ to the two-letter code for your location (`AT` is the fallback); see
   highlights the focused row and shows its context; Up/Down browses, OK selects,
   and Left/Right adjusts values where shown.
 - **Green / Options → Quick Controls:** open the side panel over the current app
-  for volume, mute, bass, Nanoleaf, zoom, keyboard, and app hide/restart. The
+  for volume, mute, bass, Nanoleaf Deck, zoom, keyboard, app hide/restore or
+  restart, and Bluetooth now-playing controls. The
   panel shows a clock and read-only CPU, RAM, and SoC temperature. Focus a text
   field in the app before opening the on-screen keyboard.
 - **Options → Audio & UI:** adjust sound, choose an output, test stereo, or
   restart the TV session. Bass and treble are software controls for stereo
   PipeWire audio and persist across sessions.
-- **Options → Audio & UI → Wallpaper color:** preview seven palettes for the
-  original aurora artwork, then select and confirm one. Flex reloads when you
-  leave Audio & UI after saving.
+- **Options → Audio & UI → Wallpaper color:** preview eight palettes, including
+  Orange Aurora, across the wallpaper and menu accents, then select and confirm
+  one. Flex reloads when you leave Audio & UI after saving.
 - **Options → Nanoleaf LEDs → Capture & Zones:** optional letterbox detection
   suppresses LEDs mapped to persistent top/bottom black bars. It is off by
   default and leaves overall brightness and the USB power limit in place.
@@ -58,6 +59,10 @@ rule. Choose **Restart Flex Launcher** after installing to see the new tiles.
 | LiMusic | Builds the pinned upstream LiMusic Native `native-v2.0.0-beta.3` source as the non-root TV user. The Linux binaries published for Native beta.2 and beta.3 are x86-64 only. The Android app can control the Pi player; Listen Together relays playback state and the Pi plays its own audio. |
 | Bluetooth Audio | Receives generic phone audio over A2DP using BlueZ and BlueALSA, with playback through the TV session's PipeWire PulseAudio interface. |
 | VLC | Opt-in local and network media player. |
+| Photos | Shows local photos in a fullscreen slideshow. Choose an already-mounted folder; mount USB drives before opening Photos. |
+
+Apps can be hidden or restored in the catalog. Removal is limited to supported
+items; Bluetooth Audio, YouTube, and Fladder are hide-only.
 
 After installing Bluetooth Audio, restart the TV session once via
 **Options → Audio & UI**. Open **Bluetooth Audio → Pair a phone**, then select
@@ -110,7 +115,21 @@ the interactive administrator CLI update.
   output, check the selected TV sink in **Audio & UI**, and confirm the TV
   session was restarted after installation.
 - **LiMusic build fails:** check `~/.cache/tv-limusic/build.log` in the TV
-  account.
+  account. The log reports the stage (`checking build requirements`, Rust
+  toolchain, pinned source, login companion, native player, binary checks, or
+  installation); build-stage failures also print that stage and the full log
+  path. LiMusic requires the Debian `lld` package (`ld.lld`). A 4 GB ARM build
+  has not been verified.
+- **Repair a known broken in-app Nightly verifier:** run the offline repair from
+  this checkout on the installed DietPi system:
+  `sudo python3 tools/repair-nightly.py`. It backs up
+  `/usr/local/lib/dietpi-tv-setup/install.sh` to
+  `/usr/local/lib/dietpi-tv-setup/install.sh.nightly-verifier.bak` (without
+  replacing an existing backup) and only changes a recognized, safe installer
+  bundle with the exact known broken verifier. It refuses unexpected layouts,
+  unsafe files/directories, an active update/repair, or a mismatched existing
+  backup, leaving the installer unchanged. After a successful repair, reopen
+  the TV UI and retry the update.
 - **Network preference:** Ethernet should win when both interfaces have a
   default route; inspect `ip route` for the active routes and metrics.
 - **Provisioning fails:** check `/var/log/dietpi-tv-setup.log`. Run

@@ -18,49 +18,106 @@ cat > /usr/local/bin/tv-build-limusic << 'EOF'
 #!/usr/bin/env bash
 # Build the native beta and its login companion as the TV account.
 set -euo pipefail
-[[ $EUID != 0 && $(uname -m) == aarch64 ]] || { echo "Use a non-root ARM64 TV session."; exit 1; }
+[[ $EUID != 0 && $(uname -m) == aarch64 && $(getconf LONG_BIT) == 64 ]] || {
+    echo "Build LiMusic from the non-root TV account on a 64-bit ARM DietPi installation."
+    exit 1
+}
 umask 077
 base="$HOME/.cache/tv-limusic"
 mkdir -p "$base"
 cd "$base"
 exec 9>build.lock
-flock -n 9 || { echo "LiMusic is already building."; exit 1; }
+flock -n 9 || { echo "LiMusic is already building. See $base/build.log."; exit 1; }
 exec > >(tee build.log) 2>&1
+
+phase="checking build requirements"
+cleanup_dir=
+finish() {
+    local status=$?
+    if (( status != 0 )); then
+        printf 'LiMusic failed while %s (exit %s).\n' "$phase" "$status"
+        printf 'Full build log: %s/build.log\n' "$base"
+    fi
+    [[ -z "$cleanup_dir" ]] || rm -rf -- "$cleanup_dir"
+}
+trap finish EXIT
+
+rev=6b202168b2332ae38d9177e07cef9500eabc2a0d
+toolchain=1.100.1
+printf 'LiMusic Native beta.3 (%s), ARM64, Rust %s\n' "$rev" "$toolchain"
+awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/' /proc/meminfo
+df -h "$base"
+if ! command -v ld.lld >/dev/null; then
+    echo "Missing LLVM linker (Debian package lld). Install LiMusic dependencies from Options → Apps, then retry."
+    exit 1
+fi
+if ! pkg-config --print-errors --exists \
+    gtk+-3.0 webkit2gtk-4.1 openssl dbus-1 mpv xkbcommon xkbcommon-x11 wayland-client fontconfig freetype2; then
+    echo "Missing build libraries. Install LiMusic dependencies from Options → Apps, then retry."
+    exit 1
+fi
+
+phase="preparing the pinned Rust toolchain"
 export RUSTUP_HOME="$base/rust" CARGO_HOME="$base/cargo" PATH="$base/cargo/bin:$PATH"
-export CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_OPT_LEVEL=1
 if [[ ! -x "$CARGO_HOME/bin/rustup" ]]; then
     curl -fsSL --retry 2 https://static.rust-lang.org/rustup/archive/1.28.2/aarch64-unknown-linux-gnu/rustup-init -o rustup-init
     echo "e3853c5a252fca15252d07cb23a1bdd9377a8c6f3efa01531109281ae47f841c  rustup-init" | sha256sum -c -
     chmod 700 rustup-init
     ./rustup-init -y --profile minimal --no-modify-path --default-toolchain none
 fi
-if ! rustup run stable rustc --version; then
-    rustup toolchain install stable --profile minimal
+if ! rustup run "$toolchain" rustc --version; then
+    rustup toolchain install "$toolchain" --profile minimal --no-self-update
 fi
-export RUSTUP_TOOLCHAIN=stable
-rev=6b202168b2332ae38d9177e07cef9500eabc2a0d
+export RUSTUP_TOOLCHAIN="$toolchain"
+
+phase="verifying the pinned source"
 if [[ ! -d "$rev/.git" ]]; then
-    clone=$(mktemp -d "$base/source.XXXXXXXX")
-    trap 'rm -rf -- "$clone"' EXIT
-    git clone --depth 1 -b native-v2.0.0-beta.3 https://github.com/SimoHypers/limusic.git "$clone"
-    [[ $(git -C "$clone" rev-parse HEAD) == "$rev" ]] || { echo "Unexpected LiMusic revision"; exit 1; }
-    mv -T -- "$clone" "$rev"
-    trap - EXIT
+    cleanup_dir=$(mktemp -d "$base/source.XXXXXXXX")
+    git clone --depth 1 -b native-v2.0.0-beta.3 https://github.com/SimoHypers/limusic.git "$cleanup_dir"
+    [[ $(git -C "$cleanup_dir" rev-parse HEAD) == "$rev" ]] || { echo "Unexpected LiMusic revision"; exit 1; }
+    mv -T -- "$cleanup_dir" "$rev"
+    cleanup_dir=
 fi
 cd "$rev"
 [[ $(git rev-parse HEAD) == "$rev" ]] || { echo "Unexpected LiMusic revision"; exit 1; }
+
+# Separate lockfiles, shared output directory. A single job, smaller codegen units,
+# no local ThinLTO, and LLVM's linker reduce peak memory on small Pis.
 export CARGO_TARGET_DIR="$PWD/target"
-cargo build --locked --release -p limusic-login
-(cd native && cargo build --locked --release)
-target/release/limusic-native --self-check
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+phase="building the login companion"
+echo "Building LiMusic login companion…"
+cargo rustc --locked --release --jobs 1 --bin limusic-login -p limusic-login -- -C link-arg=-fuse-ld=lld
+phase="building the native player"
+echo "Building LiMusic Native (GPUI and prebuilt ARM64 V8; a cold build can take a long time)…"
+(cd native && cargo rustc --locked --release --jobs 1 --bin limusic-native -- -C link-arg=-fuse-ld=lld) || {
+    status=$?
+    awk '/^(MemAvailable|SwapFree):/' /proc/meminfo
+    df -h "$base"
+    echo "If a build process reported SIGKILL, check the kernel log for OOM."
+    echo "For an OOM failure, close other apps or enable administrator-managed swap before retrying."
+    exit "$status"
+}
+
+phase="checking the built binaries"
 dest="$HOME/.local/lib/tv-limusic"
 mkdir -p "$dest"
-stage=$(mktemp -d "$dest/.build.XXXXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
-install -m755 target/release/limusic-{login,native} "$stage/"
+cleanup_dir=$(mktemp -d "$dest/.build.XXXXXXXX")
+install -m755 "$CARGO_TARGET_DIR"/release/limusic-{login,native} "$cleanup_dir/"
+"$cleanup_dir/limusic-native" --self-check
+# With no cookie on stdin, the companion's refresh path exits 3 before opening GTK.
+login_status=0
+"$cleanup_dir/limusic-login" --refresh </dev/null || login_status=$?
+if (( login_status != 3 )); then
+    printf 'LiMusic login companion did not pass its startup check (exit %s, expected 3).\n' "$login_status"
+    exit 1
+fi
+
+phase="installing the checked binaries"
 # Keep running binaries intact and publish the player only after its companion.
-mv -fT -- "$stage/limusic-login" "$dest/limusic-login"
-mv -fT -- "$stage/limusic-native" "$dest/limusic-native"
+mv -fT -- "$cleanup_dir/limusic-login" "$dest/limusic-login"
+mv -fT -- "$cleanup_dir/limusic-native" "$dest/limusic-native"
+echo "LiMusic was built and installed. Launch it to verify the TV display and playback."
 EOF
 chmod 755 /usr/local/bin/tv-build-limusic
 

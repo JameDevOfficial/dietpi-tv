@@ -1,6 +1,7 @@
 import getpass
 import hashlib
 import json
+import os
 import pwd
 import re
 import shlex
@@ -338,29 +339,48 @@ update_installer tv/setup
         self.assertNotIn("Unexpected curl call", result.stderr)
 
     def test_payload_requires_both_the_checked_checksum_and_embedded_version(self):
+        version = "2.0.0-nightly.7"
         with tempfile.TemporaryDirectory() as directory:
             installer = Path(directory) / "install.sh"
             checksum = Path(directory) / "install.sh.sha256"
-            payload = (
-                '# BEGIN BUILT VERSION\nINSTALLER_VERSION="2.0.0-nightly.7"\n'
-                '# END BUILT VERSION\nIN_APP_UPDATE_CAPABILITY="preserve-session-v1"\n'
+            subprocess.run(
+                ["bash", str(ROOT / "build-installer.sh"), str(installer)],
+                env={
+                    **os.environ,
+                    "TV_SETUP_VERSION": version,
+                    "TV_SETUP_GITHUB_REPOSITORY": "tv/setup",
+                },
+                capture_output=True,
+                text=True,
+                check=True,
             )
-            installer.write_text(payload)
-            digest = hashlib.sha256(payload.encode()).hexdigest()
-            checksum.write_text(f"{digest}  install.sh\n")
+            payload = installer.read_bytes()
             script = (
                 self.updater_functions()
-                + 'LATEST_TAG=nightly LATEST_VERSION=2.0.0-nightly.7 IN_APP_UPDATE=true\n'
+                + f"LATEST_TAG=nightly LATEST_VERSION={version} IN_APP_UPDATE=true\n"
                 + 'CHECKED_VERSION="$3" CHECKED_CHECKSUM="$4"\nverify_update_payload "$1" "$2"\n'
             )
-            passed = self.run_bash(script, str(installer), str(checksum), "2.0.0-nightly.7", digest)
-            changed = self.run_bash(script, str(installer), str(checksum), "2.0.0-nightly.7", "0" * 64)
-            mismatched = self.run_bash(script, str(installer), str(checksum), "2.0.0-nightly.6", digest)
+
+            def verify(contents, checked_version=version, pin=None):
+                installer.write_bytes(contents)
+                digest = hashlib.sha256(contents).hexdigest()
+                checksum.write_text(f"{digest}  install.sh\n")
+                return self.run_bash(
+                    script, str(installer), str(checksum), checked_version, pin or digest
+                )
+
+            passed = verify(payload)
+            changed = verify(payload, pin="0" * 64)
+            mismatched = verify(payload, checked_version="2.0.0-nightly.6")
+            declaration = f'INSTALLER_VERSION="{version}"\n'.encode()
+            late_match = verify(payload.replace(declaration, b"", 1) + declaration)
+            duplicate = verify(payload.replace(declaration, declaration * 2, 1))
         self.assertEqual(passed.returncode, 0, passed.stderr)
         self.assertEqual(changed.returncode, 1)
         self.assertIn("checked installer has changed", changed.stderr)
-        self.assertEqual(mismatched.returncode, 1)
-        self.assertIn("does not match the checked version", mismatched.stderr)
+        for rejected in (mismatched, late_match, duplicate):
+            self.assertEqual(rejected.returncode, 1)
+            self.assertIn("does not match the checked version", rejected.stderr)
 
 
 if __name__ == "__main__":

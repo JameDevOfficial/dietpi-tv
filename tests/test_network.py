@@ -200,8 +200,10 @@ esac
 
     def test_wallpaper_previews_until_confirmed_and_reloads_when_leaving(self):
         palette = types.SimpleNamespace(
-            COLORS={"Forest": "#1B3029", "Graphite": "#202127", "Slate": "#242D38"},
+            COLORS={"Forest": "#1B3029", "Graphite": "#202127", "Slate": "#242D38",
+                    "Orange": "#A54412"},
             current=Mock(return_value="Graphite"), apply=Mock(),
+            accent=Mock(return_value="#FF8A24"), background_path=Mock(return_value="/missing.jpg"),
         )
         modules = {"tkinter": types.SimpleNamespace(Tk=object),
                    "tv_surface": types.SimpleNamespace(Deck=Mock()),
@@ -222,7 +224,7 @@ esac
             app.on_enter(None)
             self.assertEqual(app.wallpaper_idx, 1)
             app.on_right(None)
-            self.assertEqual(app.deck.create_rectangle.call_args.kwargs["fill"], "#242D38")
+            self.assertEqual(app.deck.create_rectangle.call_args.kwargs["outline"], "#FF8A24")
             app.on_enter(None)
             self.assertEqual(app.wallpaper_page, "confirm")
             app.on_back(None)

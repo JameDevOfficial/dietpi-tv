@@ -1,15 +1,15 @@
 # Shared TV layout. The legacy tv_ui module remains available for the LED studio.
 cat > /usr/local/lib/tv_surface.py << 'PYEOF'
 import tkinter as tk
-from PIL import Image, ImageTk
+from PIL import Image, ImageOps, ImageTk
 from tv_ui import draw_rounded_rect
+from tv_wallpaper import accent, background_path, current
 
 INK = "#091323"
 TEXT = "#F5FAFF"
-DIM = "#B4C6DF"
-FOCUS = "#F5FAFF"
-SURFACE = "#172A43"
-ACCENT = "#80E8DA"
+DIM = "#CDDAEB"
+SURFACE = "#192333"
+ACCENT = FOCUS = accent()
 
 
 class Deck(tk.Canvas):
@@ -20,7 +20,26 @@ class Deck(tk.Canvas):
         self.title = title
         self.compact = compact
         self.rows = []
+        self.wall_key = self.wall = None
         self.bind("<Configure>", self.paint)
+
+    def paint_wallpaper(self, path, size):
+        try:
+            version = path.stat().st_mtime_ns
+        except OSError:
+            version = None
+        key = (path, version, size)
+        if self.wall_key != key:
+            self.wall_key, self.wall = key, None
+            if version is not None:
+                try:
+                    with Image.open(path) as image:
+                        scaled = ImageOps.fit(image, size, Image.Resampling.BILINEAR)
+                        self.wall = ImageTk.PhotoImage(scaled, master=self)
+                except OSError:
+                    pass
+        if self.wall is not None:
+            self.create_image(0, 0, image=self.wall, anchor="nw")
 
     def show(self, rows, index, heading="", detail="", hint="↑ ↓   Browse      OK   Select      Back   Close",
              notice=""):
@@ -34,16 +53,9 @@ class Deck(tk.Canvas):
         if not self.rows or min(w, h) < 100:
             return
         self.delete("all")
-        if getattr(self, "size", None) != (w, h):
-            self.size = w, h
-            image = Image.new("RGB", (96, 54))
-            for x in range(96):
-                for y in range(54):
-                    glow = max(0, 1 - (((x-82)/84)**2 + (y/44)**2))**2
-                    blue = max(0, 1 - ((x/82)**2 + ((y-31)/47)**2))**2
-                    image.putpixel((x, y), (9+int(8*blue), 19+int(36*glow+10*blue), 35+int(42*glow+30*blue)))
-            self.wall = ImageTk.PhotoImage(image.resize((w, h), Image.Resampling.BILINEAR), master=self)
-        self.create_image(0, 0, image=self.wall, anchor="nw")
+        theme = current()
+        color = accent(theme)
+        self.paint_wallpaper(background_path(theme), (w, h))
         s = min(w/520, h/880) if self.compact else min(w/1920, h/1080)
         pad = round((32 if self.compact else 104)*s)
         def text(x, y, value, size, color=TEXT, bold=False, anchor="w", width=0):
@@ -57,7 +69,7 @@ class Deck(tk.Canvas):
         else:
             left, top = w*.456, h*.12
             text(pad, h*.255, self.title, 62, bold=True)
-            text(pad, h*.40, self.heading, 34, ACCENT, True, "nw", left-pad*1.7)
+            text(pad, h*.40, self.heading, 34, color, True, "nw", left-pad*1.7)
             text(pad, h*.54, self.detail, 27, DIM, False, "nw", left-pad*1.7)
         height = (h-top-(162 if self.compact else 135)*s)/min(10, max(6, len(self.rows)))
         start = min(max(0, self.index-4), max(0, len(self.rows)-10))
@@ -72,7 +84,7 @@ class Deck(tk.Canvas):
             right = w-pad
             has_meter = bool(meter and meter[0] is not None)
             bottom = y+height-7*s
-            draw_rounded_rect(self, left, y, right, bottom, 14*s, fill=FOCUS if active else SURFACE)
+            draw_rounded_rect(self, left, y, right, bottom, 14*s, fill=color if active else SURFACE)
             cy = (y+bottom)/2 - (4*s if has_meter else 0)
             size = 23 if self.compact else 28
             text(left+24*s, cy, label, size, INK if active else TEXT, active)
@@ -80,21 +92,22 @@ class Deck(tk.Canvas):
             if has_meter:
                 a, b = left+24*s, right-24*s
                 level = min(1, max(0, meter[0]))
-                for end, color in [(b, "#66819E"), (a+(b-a)*level, "#087D83" if active else ACCENT)]:
-                    self.create_line(a, bottom-10*s, end, bottom-10*s, fill=color, width=3*s, capstyle="round")
+                for end, fill in [(b, "#657085"), (a+(b-a)*level, INK if active else color)]:
+                    self.create_line(a, bottom-10*s, end, bottom-10*s, fill=fill, width=3*s, capstyle="round")
         if self.compact:
             self.create_line(pad, h-117*s, w-pad, h-117*s, fill="#34516C")
             text(pad, h-94*s, self.detail, 17, DIM)
-            text(pad, h-64*s, self.notice or self.hint, 17, ACCENT if self.notice else TEXT)
+            text(pad, h-64*s, self.notice or self.hint, 17, color if self.notice else TEXT)
             text(pad, h-35*s, "↑ ↓  Browse      •      Green / Back  Close", 17, DIM)
         else:
             text(pad, h-45*s, self.hint, 23, DIM)
         if len(self.rows) > 10:
-            text(w-pad, h-45*s, f"{self.index+1} / {len(self.rows)}", 21, ACCENT, anchor="e")
+            text(w-pad, h-45*s, f"{self.index+1} / {len(self.rows)}", 21, color, anchor="e")
 PYEOF
 
 cat > /usr/local/lib/tv_wallpaper.py << 'PYEOF'
 """Aurora color variants, selected in the user's launcher INI."""
+from functools import lru_cache
 import math
 import os
 from pathlib import Path
@@ -104,6 +117,7 @@ import tempfile
 
 COLORS = {
     "Midnight": "#0B1426",
+    "Orange Aurora": "#241719",
     "Deep Teal": "#102D33",
     "Ink Violet": "#25213C",
     "Slate": "#242D38",
@@ -111,9 +125,20 @@ COLORS = {
     "Oxblood": "#342029",
     "Graphite": "#202127",
 }
+ACCENTS = {
+    "Midnight": "#80e8da",
+    "Orange Aurora": "#ffc796",
+    "Deep Teal": "#9befda",
+    "Ink Violet": "#dac9ff",
+    "Slate": "#c7ddf4",
+    "Forest": "#bce6a0",
+    "Oxblood": "#ffc3d5",
+    "Graphite": "#dae1ee",
+}
 DEFAULT = next(iter(COLORS))
 SECTION = re.compile(r"^\s*\[([^]]+)\]")
 BACKGROUND_KEY = re.compile(r"^\s*(mode|color|image)\s*=\s*(.*?)\s*$", re.I)
+FLEX_ACCENT = {"Titles": "Color", "Scroll Indicators": "FillColor"}
 MAX_CONFIG_BYTES = 1024 * 1024
 
 
@@ -126,6 +151,16 @@ def wallpaper_path(name, config=None):
         raise ValueError("Unknown wallpaper color")
     path = Path(config) if config is not None else config_path()
     return path.parent / "assets" / "wallpaper" / (name.lower().replace(" ", "-") + ".jpg")
+
+
+def accent(name=None):
+    """Return a palette accent, defaulting to the current selection."""
+    return ACCENTS[current() if name is None else name]
+
+
+def background_path(name=None):
+    """Return a palette's wallpaper image path, defaulting to the current selection."""
+    return wallpaper_path(current() if name is None else name)
 
 
 def install_wallpapers(config):
@@ -146,18 +181,24 @@ def install_wallpapers(config):
                 math.exp(-((y-arc+.07)/.024)**2 - ((x-.70)/.38)**2),
                 math.exp(-((y-veil+.06)/.047)**2 - ((x-.51)/.46)**2),
             ))
-    midnight = ImageColor.getrgb(COLORS[DEFAULT])
+    midnight = ImageColor.getrgb(COLORS["Midnight"])
     for name, tint in COLORS.items():
         shift = [value-reference for value, reference in zip(ImageColor.getrgb(tint), midnight)]
         image = Image.new("RGB", (width, height))
         pixels = []
         for aqua, veil, violet, edge, fold in fields:
-            red = 7 + 5*aqua + 12*veil + 39*violet + 6*edge + 3*fold
-            green = 13 + 57*aqua + 27*veil + 17*violet + 21*edge + 9*fold
-            blue = 29 + 49*aqua + 58*veil + 55*violet + 19*edge + 18*fold
             strength = .55 + .8 * max(aqua, violet)
-            pixels.append(tuple(round(max(0, min(255, value + bias*strength)))
-                                for value, bias in zip((red, green, blue), shift)))
+            if name == "Orange Aurora":
+                red = 16 + 86*aqua + 38*veil + 33*violet + 41*edge + 18*fold
+                green = 9 + 35*aqua + 18*veil + 10*violet + 27*edge + 13*fold
+                blue = 12 + 8*aqua + 14*veil + 13*violet + 12*edge + 11*fold
+                pixels.append(tuple(round(value*.83) for value in (red, green, blue)))
+            else:
+                red = 7 + 5*aqua + 12*veil + 39*violet + 6*edge + 3*fold
+                green = 13 + 57*aqua + 27*veil + 17*violet + 21*edge + 9*fold
+                blue = 29 + 49*aqua + 58*veil + 55*violet + 19*edge + 18*fold
+                pixels.append(tuple(round(max(0, (value + bias*strength)*.68))
+                                    for value, bias in zip((red, green, blue), shift)))
         image.putdata(pixels)
         path = wallpaper_path(name, config)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -183,11 +224,11 @@ def read_config(path):
     return raw.decode("utf-8"), info
 
 
-def background_span(lines):
+def section_span(lines, section):
     headings = [(i, match[1].casefold()) for i, line in enumerate(lines) if (match := SECTION.match(line))]
-    at = [i for i, (_, name) in enumerate(headings) if name == "background"]
+    at = [i for i, (_, name) in enumerate(headings) if name == section.casefold()]
     if len(at) > 1:
-        raise ValueError("Flex configuration has more than one Background section")
+        raise ValueError(f"Flex configuration has more than one {section} section")
     if not at:
         return None
     section = at[0]
@@ -197,9 +238,18 @@ def background_span(lines):
 def current(path=None):
     path = Path(path) if path is not None else config_path()
     try:
+        info = path.lstat()
+    except OSError:
+        return DEFAULT
+    return _current_version(path, (info.st_ino, info.st_mtime_ns, info.st_ctime_ns))
+
+
+@lru_cache(maxsize=1)
+def _current_version(path, _version):
+    try:
         content, _ = read_config(path)
         lines = content.splitlines()
-        if span := background_span(lines):
+        if span := section_span(lines, "Background"):
             settings = {match[1].casefold(): match[2] for line in lines[span[0]:span[1]]
                         if (match := BACKGROUND_KEY.match(line))}
             mode = settings.get("mode", "").casefold()
@@ -207,10 +257,19 @@ def current(path=None):
                 return next((name for name in COLORS if str(wallpaper_path(name, path)) == settings.get("image")), DEFAULT)
             if mode == "color":
                 color = settings.get("color", "").casefold()
+                if color == "#091323":
+                    return "Midnight"
                 return next((name for name, value in COLORS.items() if value.casefold() == color), DEFAULT)
     except (OSError, ValueError):
         pass
     return DEFAULT
+
+
+def replace_settings(lines, span, values, pattern, newline):
+    start, stop = span
+    if not lines[start - 1].endswith("\n"):
+        lines[start - 1] += newline
+    lines[start:stop] = values + [line for line in lines[start:stop] if not pattern.match(line)]
 
 
 def apply(name):
@@ -224,15 +283,16 @@ def apply(name):
     lines = content.splitlines(keepends=True)
     newline = "\r\n" if "\r\n" in content else "\n"
     values = [f"Mode=Image{newline}", f"Image={wallpaper}{newline}", f"Color={COLORS[name]}{newline}"]
-    if span := background_span(lines):
-        start, stop = span
-        if not lines[start - 1].endswith("\n"):
-            lines[start - 1] += newline
-        lines[start:stop] = values + [line for line in lines[start:stop] if not BACKGROUND_KEY.match(line)]
+    if span := section_span(lines, "Background"):
+        replace_settings(lines, span, values, BACKGROUND_KEY, newline)
     else:
         if lines and not lines[-1].endswith("\n"):
             lines[-1] += newline
         lines.extend([newline, f"[Background]{newline}", *values])
+    for section, key in FLEX_ACCENT.items():
+        if span := section_span(lines, section):
+            replace_settings(lines, span, [f"{key}={accent(name)}{newline}"],
+                             re.compile(rf"^\s*{key}\s*=", re.I), newline)
 
     fd, temporary = tempfile.mkstemp(prefix=".wallpaper-", dir=path.parent)
     try:

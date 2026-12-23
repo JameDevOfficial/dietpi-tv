@@ -597,7 +597,8 @@ class WifiTVApp(tk.Tk):
                 for _, name, pct in self.items]
         detail = "\n\n".join(filter(None, (self.status, self.message,
                            "OK opens the password keyboard." if signal is not None else "")))
-        self.deck.show(rows, self.list_idx, selected, detail)
+        self.deck.show(rows, self.list_idx, selected, detail,
+                       "↑ ↓   Browse networks      OK   Connect / Select      Back   Close")
 
     def open_osk(self, ssid):
         self.mode = "osk"
@@ -617,7 +618,7 @@ class WifiTVApp(tk.Tk):
         self.keys = tk.Canvas(self.keyboard, bg=INK, highlightthickness=0, bd=0)
         self.keys.pack(fill="both", expand=True)
         self.keys.bind("<Configure>", self.redraw_osk)
-        tk.Label(self.keyboard, text="Arrows   Move     OK   Press key     Back   Cancel     USB keyboard supported",
+        tk.Label(self.keyboard, text="↑ ↓ ← →   Move     OK   Press key     Back   Cancel to networks     USB keyboard supported",
                  font=("DejaVu Sans", -19), fg=DIM, bg=INK).pack(anchor="w", pady=(12, 0))
         self.redraw_osk()
 
@@ -1063,7 +1064,7 @@ class AVSettingsApp(tk.Tk):
         else:
             rows = [(color, "Current" if color == self.wallpaper_current else "")
                     for color in self.wallpaper_names]
-            detail = self.wallpaper_status or "Aurora palette swatch"
+            detail = self.wallpaper_status or "Preview of the selected palette"
             self.deck.show(rows, self.wallpaper_idx, name, detail,
                            "↑ ↓   Browse colors      OK   Select      Back   Audio & UI")
         self.paint_wallpaper_preview()
@@ -1081,9 +1082,32 @@ class AVSettingsApp(tk.Tk):
         preview_width = round(510 * scale)
         bottom = top + round(preview_width * 9 / 16)
         canvas.delete("wallpaper-preview")
+        background_path = getattr(self.wallpaper, "background_path", None)
+        accent_fn = getattr(self.wallpaper, "accent", None)
+        try:
+            accent = accent_fn(name) if callable(accent_fn) else self.wallpaper.COLORS[name]
+        except (OSError, TypeError, ValueError):
+            accent = self.wallpaper.COLORS[name]
         canvas.create_rectangle(left, top, left + preview_width, bottom,
-                                fill=self.wallpaper.COLORS[name], outline="#92ADC6",
-                                width=max(1, round(2 * scale)), tags="wallpaper-preview")
+                                fill=self.wallpaper.COLORS[name], outline=accent,
+                                width=max(1, round(3 * scale)), tags="wallpaper-preview")
+        if callable(background_path):
+            try:
+                from PIL import Image, ImageTk
+                try:
+                    image_path = background_path(name)
+                except TypeError:
+                    image_path = background_path()
+                image = Image.open(image_path).convert("RGB")
+                image.thumbnail((max(1, preview_width), max(1, bottom - top)))
+                self._wallpaper_photo = ImageTk.PhotoImage(image, master=canvas)
+                canvas.create_image(left, top, image=self._wallpaper_photo, anchor="nw",
+                                    tags="wallpaper-preview")
+                canvas.create_rectangle(left, top, left + preview_width, bottom,
+                                        outline=accent, width=max(1, round(3 * scale)),
+                                        tags="wallpaper-preview")
+            except (OSError, ValueError):
+                pass
 
     def select_wallpaper(self):
         name = self.wallpaper_names[self.wallpaper_idx]

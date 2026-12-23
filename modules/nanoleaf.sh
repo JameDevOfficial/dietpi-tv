@@ -723,509 +723,510 @@ cat > /usr/local/bin/tv-nanoleaf << 'PYEOF'
 import json
 import os
 import socket
+import stat
+import struct
 import subprocess
 import sys
 import tkinter as tk
-from tkinter import colorchooser
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from time import monotonic, time
+from typing import NamedTuple
+
+from PIL import Image, ImageTk
 
 sys.path.insert(0, "/usr/local/lib")
-from tv_ui import (
-    AMBER,
-    AMBER_SOFT,
-    BG_CANVAS,
-    BG_CARD,
-    BG_ELEVATED,
-    BG_FOCUS,
-    BORDER_SUB,
-    CORAL,
-    IVORY,
-    MINT,
-    PillBadge,
-    RoundedCard,
-    RoundedMeter,
-    STONE,
-    draw_rounded_rect,
-)
+from tv_surface import DIM, INK, SURFACE, Deck
 
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
 if not os.path.isdir(RUNTIME_DIR) or not os.access(RUNTIME_DIR, os.W_OK):
     RUNTIME_DIR = "/tmp"
 SOCK_PATH = os.path.join(RUNTIME_DIR, "nanoleaf.sock")
 PREVIEW_PATH = "/dev/shm/nanoleaf-preview.jpg"
+DAEMON = "/usr/local/bin/nanoleaf-daemon"
 
-SWATCHES = [
-    ("Warm Candle",   [255, 138, 36]),
-    ("Cinema 6500K",  [255, 244, 228]),
-    ("Sunset Amber",  [255, 92, 24]),
-    ("Crimson Glow",  [235, 32, 52]),
-    ("Forest Sage",   [34, 211, 130]),
-    ("Lagoon Cyan",   [20, 210, 235]),
-    ("Deep Cobalt",   [45, 105, 255]),
-    ("Royal Violet",  [168, 85, 247]),
-    ("Pure White",    [255, 255, 255]),
-]
+MODES = {
+    "mirror": ("Screen mirror", "Match the colors along the edges of the TV picture."),
+    "static": ("Static color", "Use the last selected preset or custom color."),
+    "config_test": ("Zone mapping test", "Top red, right green, bottom blue, left yellow."),
+    "chase": ("Green LED chase", "Light one LED at a time to check strip order."),
+    "off": ("Lights off", "Put the lightstrip in standby."),
+}
+SWATCHES = (
+    ("Warm Candle", (255, 138, 36)),
+    ("Cinema 6500K", (255, 244, 228)),
+    ("Sunset Amber", (255, 92, 24)),
+    ("Crimson Glow", (235, 32, 52)),
+    ("Forest Sage", (34, 211, 130)),
+    ("Lagoon Cyan", (20, 210, 235)),
+    ("Deep Cobalt", (45, 105, 255)),
+    ("Royal Violet", (168, 85, 247)),
+    ("Pure White", (255, 255, 255)),
+)
+ZONE_COLORS = {"top": "red", "right": "green", "bottom": "blue", "left": "yellow"}
+TITLES = {
+    "home": "Nanoleaf LEDs",
+    "mode": "Lighting mode",
+    "power": "USB power",
+    "color": "Color & tone",
+    "palette": "Color presets",
+    "custom": "Custom RGB",
+    "balance": "RGB & CMY",
+    "capture": "Screen capture",
+    "zones": "LED zones",
+    "preview": "Live preview",
+    "reset": "Restore defaults?",
+}
 
 
 def ipc_call(payload):
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(0.6)
-        s.connect(SOCK_PATH)
-        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-        data = b""
-        while b"\n" not in data:
-            chunk = s.recv(8192)
-            if not chunk:
-                break
-            data += chunk
-        s.close()
-        return json.loads(data.decode("utf-8").strip())
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(0.6)
+            conn.connect(SOCK_PATH)
+            # The daemon also supports a /tmp fallback. Verify the peer before
+            # sending any settings when another account can create that path.
+            credentials = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            _, uid, _ = struct.unpack("3i", credentials)
+            if uid != os.getuid():
+                return {"error": "The lighting socket belongs to another account."}
+            conn.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            with conn.makefile("rb") as stream:
+                line = stream.readline(65537)
+                if len(line) > 65536:
+                    return {"error": "The lighting service sent an invalid response."}
+                data = json.loads(line)
+    except (FileNotFoundError, ConnectionRefusedError):
+        return {"missing": True, "error": "Lighting service is offline."}
+    except (OSError, ValueError):
+        return {"error": "The lighting service did not respond."}
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        return {"error": "The lighting service rejected the request."}
+    return data
+
+
+class LightingService:
+    def __init__(self):
+        self.process = None
+
+    def status(self, start_if_missing=False):
+        status = ipc_call({"cmd": "get_status"})
+        if status.get("missing") and start_if_missing:
+            if self.process is None or self.process.poll() is not None:
+                try:
+                    self.process = subprocess.Popen(
+                        [DAEMON], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except OSError:
+                    return {"error": "Could not start the lighting service."}
+            return {"missing": True, "error": "Waiting for the lighting service…"}
+        if status.get("ok") and not isinstance(status.get("config"), dict):
+            return {"error": "The lighting service sent an invalid status."}
+        return status
+
+
+def rgb_hex(color):
+    return "#{:02x}{:02x}{:02x}".format(*color)
+
+
+def load_preview():
+    try:
+        fd = os.open(PREVIEW_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as preview:
+            info = os.fstat(preview.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_size > 128 * 1024 or time() - info.st_mtime > 3):
+                return None
+            with Image.open(preview, formats=("JPEG",)) as image:
+                if image.size == (384, 216):
+                    return image.copy()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        pass
+    return None
+
+
+class StudioDeck(Deck):
+    def __init__(self, parent):
+        self.color = None
+        self.preview = None
+        super().__init__(parent, TITLES["home"])
+
+    def paint(self, event=None):
+        super().paint(event)
+        if not self.rows or min(self.winfo_width(), self.winfo_height()) < 100:
+            return
+        if self.preview:
+            self.draw_preview(*self.preview)
+        elif self.color:
+            w, h = self.winfo_width(), self.winfo_height()
+            self.create_rectangle(w * .061, h * .72, w * .28, h * .82,
+                                  fill=rgb_hex(self.color), outline=DIM, tags="color_sample")
+
+    def draw_preview(self, config, leds):
+        w, h = self.winfo_width(), self.winfo_height()
+        width = min(w * .30, h * .22 * 16 / 9)
+        left, top = w * .069, h * .69
+        right, bottom = left + width, top + width * 9 / 16
+        self.create_rectangle(left, top, right, bottom, fill=INK, outline=DIM)
+        image = load_preview() if config.get("mode") == "mirror" else None
+        if image is not None:
+            image.thumbnail((round(width), round(bottom - top)), Image.Resampling.BILINEAR)
+            self.photo = ImageTk.PhotoImage(image, master=self)
+            self.create_image((left + right) / 2, (top + bottom) / 2, image=self.photo, tags="capture")
+        else:
+            self.photo = None
+            message = "Waiting for capture" if config.get("mode") == "mirror" else "LED output"
+            self.create_text((left + right) / 2, (top + bottom) / 2, fill=DIM, text=message,
+                             font=("DejaVu Sans", -max(12, round(h * .019))))
+
+        gap = max(3, h * .007)
+        for zone in ZONE_COLORS:
+            start, end = config.get(zone, (0, 0))
+            if zone == "bottom" and start == end == 0:
+                continue
+            step = 1 if start <= end else -1
+            indices = range(start, end + step, step)
+            for position, led in enumerate(indices):
+                if not 0 <= led < len(leds):
+                    continue
+                fraction = (position + .5) / len(indices)
+                if zone in ("bottom", "left"):
+                    fraction = 1 - fraction
+                x, y = {
+                    "top": (left + width * fraction, top - gap),
+                    "right": (right + gap, top + (bottom - top) * fraction),
+                    "bottom": (left + width * fraction, bottom + gap),
+                    "left": (left - gap, top + (bottom - top) * fraction),
+                }[zone]
+                radius = min(gap * .45, (width if zone in ("top", "bottom") else bottom - top)
+                             / (2 * len(indices)))
+                fill = rgb_hex(leds[led]) if any(leds[led]) else SURFACE
+                self.create_oval(x - radius, y - radius, x + radius, y + radius,
+                                 fill=fill, outline="", tags="led_halo")
+
+
+class Row(NamedTuple):
+    label: str
+    value: str = ""
+    detail: str = ""
+    action: Callable[[], object] | None = None
+    adjust: Callable[[int], None] | None = None
+    meter: float | None = None
+    color: tuple[int, int, int] | None = None
 
 
 class NanoleafStudioApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Nanoleaf Ambient Studio")
-        self.configure(bg=BG_CANVAS)
         self.attributes("-fullscreen", True)
-        self.bind("<Escape>", lambda e: self.destroy())
-        self.bind("<Alt-F4>", lambda e: self.destroy())
-
+        self.deck = StudioDeck(self)
+        self.service = LightingService()
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nanoleaf")
+        self.page, self.index = "home", 0
+        self.parents = []
+        self.custom = [255, 145, 45]
         self.cfg = {}
-        self.live_leds = []
-        self.preview_photo = None
-        self.tab_idx = 0
-        self.row_idx = 0
-        self.swatch_idx = 0
+        self.status = {}
+        self.notice = ""
+        self.status_message = "Checking the lighting service…"
+        self.start_error = ""
+        self.pending_status = self.worker.submit(self.service.status, True)
+        self.start_requested = True
+        self.pending_change = None
+        self.command = {}
+        self.next_poll = 0.0
+        self.tick_id = None
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        for key, step in (("Up", -1), ("Down", 1), ("Prior", -1), ("Next", 1)):
+            self.bind(f"<{key}>", partial(self.move, step))
+        for key, step in (("Left", -1), ("Right", 1)):
+            self.bind(f"<{key}>", partial(self.adjust, step))
+        for key in ("Return", "KP_Enter", "space"):
+            self.bind(f"<{key}>", self.activate)
+        for key in ("Escape", "BackSpace"):
+            self.bind(f"<{key}>", self.back)
+        self.bind("<Alt-F4>", lambda event: self.destroy())
+        self.deck.focus_set()
+        self.render()
+        self.tick()
 
-        self.tabs = [
-            "01  Mode & Power",
-            "02  Color & Tone",
-            "03  Capture & Zones",
+    def destroy(self):
+        if self.tick_id is not None:
+            self.after_cancel(self.tick_id)
+        self.worker.shutdown(wait=False, cancel_futures=True)
+        super().destroy()
+
+    def open_page(self, page):
+        self.parents.append((self.page, self.index))
+        self.page, self.index = page, 0
+        self.notice = ""
+        if page == "custom":
+            self.custom = list(self.cfg.get("static_color", (255, 145, 45)))
+        self.render()
+
+    def back(self, event=None):
+        if self.parents:
+            self.page, self.index = self.parents.pop()
+            self.notice = ""
+            self.render()
+        else:
+            self.destroy()
+        return "break"
+
+    def move(self, step, event=None):
+        self.index = (self.index + step) % len(self.rows)
+        self.notice = ""
+        self.render()
+        return "break"
+
+    def adjust(self, step, event=None):
+        adjust = self.rows[self.index].adjust
+        if adjust:
+            adjust(step)
+        return "break"
+
+    def activate(self, event=None):
+        action = self.rows[self.index].action
+        if action:
+            action()
+        return "break"
+
+    def link(self, page, detail, value="›"):
+        return Row(TITLES[page], value, detail, partial(self.open_page, page))
+
+    def send(self, command, **payload):
+        if self.pending_change is not None:
+            return
+        if not self.cfg or not self.status.get("ok"):
+            self.notice = "Waiting for the lighting service. Try again once it connects."
+        else:
+            self.notice = ""
+            self.command = {"cmd": command, **payload}
+            self.pending_change = self.worker.submit(ipc_call, self.command)
+        self.render()
+
+    def set_config(self, **patch):
+        self.send("update", patch=patch)
+
+    def set_color(self, color):
+        self.set_config(mode="static", static_color=list(color))
+
+    def set_custom_channel(self, channel, step):
+        self.custom[channel] = max(0, min(255, self.custom[channel] + step))
+        self.notice = ""
+        self.render()
+
+    def slider(self, key, label, low, high, step, fmt, detail=""):
+        if key not in self.cfg:
+            return Row(label, "—", detail)
+        value = self.cfg[key]
+
+        def adjust(direction):
+            updated = round(max(low, min(high, value + direction * step)), 2)
+            if updated != value:
+                self.set_config(**{key: updated})
+
+        return Row(label, fmt.format(value), detail, adjust=adjust, meter=(value - low) / (high - low))
+
+    def toggle(self, key, label, detail):
+        if key not in self.cfg:
+            return Row(label, "—", detail)
+        value = self.cfg[key]
+        action = partial(self.set_config, **{key: not value})
+        return Row(label, "On" if value else "Off", detail, action, lambda step: action())
+
+    def zone_row(self, zone, endpoint):
+        label = f"{zone.title()} {'start' if endpoint == 0 else 'end'}"
+        detail = f"{zone.title()} edge · {ZONE_COLORS[zone]} in the mapping test."
+        if zone == "bottom":
+            detail += "\nSet both ends to 0 to disable this edge."
+        if zone not in self.cfg:
+            return Row(label, "—", detail)
+        indices = self.cfg[zone]
+
+        def adjust(step):
+            updated = list(indices)
+            updated[endpoint] = max(0, min(300, indices[endpoint] + step))
+            if updated != indices:
+                self.set_config(**{zone: updated})
+
+        return Row(label, f"LED {indices[endpoint]}", detail, adjust=adjust)
+
+    def retry(self):
+        if self.pending_change is None and not self.start_requested:
+            self.start_requested = True
+            self.pending_status = self.worker.submit(self.service.status, True)
+            self.notice = "Checking USB and the lighting service…"
+            self.render()
+
+    def page_rows(self):
+        mode = self.cfg.get("mode")
+        if self.page == "home":
+            brightness = self.cfg.get("max_brightness")
+            return [
+                self.link("mode", "Choose screen mirroring, static light, test patterns, or standby.",
+                          MODES.get(mode, ("—",))[0]),
+                self.link("power", "Set the brightness limit and protect against USB power drops.",
+                          f"{brightness:.0f}%" if brightness is not None else "—"),
+                self.link("color", "Choose a preset, mix a color, or tune screen mirroring."),
+                self.link("capture", "Tune screen sampling, letterbox detection, and LED zones."),
+                self.link("preview", "See the screen capture, LED halo, and USB status."),
+                Row("Close studio", action=self.destroy),
+            ]
+        if self.page == "mode":
+            return [Row(label, "Active" if mode == key else "", detail,
+                        partial(self.set_config, mode=key)) for key, (label, detail) in MODES.items()]
+        if self.page == "power":
+            return [
+                self.slider("max_brightness", "Brightness limit", 20, 100, 5, "{:.0f}%",
+                            "Cap the lightstrip’s total output and USB load."),
+                self.toggle("adaptive_guard", "Adaptive power guard",
+                            "Reduce the power ceiling if the strip disconnects under heavy load."),
+                Row("Reset adaptive ceiling", detail="Clear the current guard limit and trip count.",
+                    action=partial(self.send, "reset_brownout")),
+            ]
+        if self.page == "color":
+            return [
+                self.link("palette", "Pick a preset to switch the lightstrip to static mode."),
+                self.link("custom", "Adjust red, green, and blue using the remote."),
+                self.slider("saturation_boost", "Saturation boost", .5, 2.5, .1, "{:.2f}×",
+                            "Make mirrored colors more or less vivid."),
+                self.slider("gamma_correction", "Gamma correction", .4, 2, .05, "{:.2f}",
+                            "Adjust the balance between dark and bright mirrored colors."),
+                self.slider("min_brightness", "Minimum ambient light", 0, 60, 3, "{:.0f}",
+                            "Set the minimum output for non-black parts of the picture."),
+                self.slider("color_smoothing", "Color smoothing", 0, .95, .05, "{:.2f}",
+                            "Lower values blend changes more slowly; higher values react faster."),
+                self.link("balance", "Fine-tune individual color channels in mirror and static modes."),
+            ]
+        if self.page == "palette":
+            active = tuple(self.cfg.get("static_color", ())) if mode == "static" else ()
+            return [Row(name, "Active" if color == active else "", "OK applies this static color.",
+                        partial(self.set_color, color), color=color) for name, color in SWATCHES]
+        if self.page == "custom":
+            rows = [
+                Row(label, str(self.custom[channel]), "Adjust the channel, then select Apply color.",
+                    adjust=partial(self.set_custom_channel, channel), meter=self.custom[channel] / 255,
+                    color=tuple(self.custom))
+                for channel, label in enumerate(("Red", "Green", "Blue"))
+            ]
+            return rows + [Row("Apply color", rgb_hex(self.custom), "Save this color and switch to static mode.",
+                               lambda: self.set_color(self.custom), color=tuple(self.custom))]
+        if self.page == "balance":
+            return [
+                self.slider(key, label, 0, maximum, 5, "{:.0f}%")
+                for key, label, maximum in (
+                    ("rgb_r", "Red gain", 200), ("rgb_g", "Green gain", 200), ("rgb_b", "Blue gain", 200),
+                    ("cmy_c", "Cyan subtract", 100), ("cmy_m", "Magenta subtract", 100),
+                    ("cmy_y", "Yellow subtract", 100),
+                )
+            ]
+        if self.page == "capture":
+            return [
+                self.toggle("detect_letterbox", "Detect letterbox bars",
+                            "Suppress LEDs for edges covered by detected black bars."),
+                self.slider("capture_scale", "Capture downscale", 1, 4, .25, "{:.2f}×",
+                            "Use a larger divisor to reduce the screen capture workload."),
+                self.slider("sample_range_scale", "Sample radius", .25, 3, .25, "{:.2f}×",
+                            "Set how widely each LED samples the nearby screen edge."),
+                self.link("zones", "Map the first and last LED for each screen edge."),
+                self.link("reset", "Review before restoring all lighting settings."),
+            ]
+        if self.page == "zones":
+            return [self.zone_row(zone, end) for zone in ZONE_COLORS for end in (0, 1)]
+        if self.page == "preview":
+            status = self.status
+            connected = "Connected" if status.get("connected") else "Searching" if status.get("ok") else "—"
+            return [
+                Row("USB lightstrip", connected, self.status_message),
+                Row("Screen capture", f"{status['fps']:.1f} fps" if "fps" in status else "—",
+                    "Live screen capture is available in Screen mirror mode."),
+                Row("Mapped LEDs", str(status.get("led_count", "—")), "The halo shows the LED output."),
+                Row("Power ceiling", f"{status['effective_cap']:.0f}%" if "effective_cap" in status else "—",
+                    "Current output limit, including any reduction from the adaptive guard."),
+                Row("USB load", f"{status['load_pct']:.0f}%" if "load_pct" in status else "—",
+                    "Estimated load as a share of the strip’s maximum output."),
+                Row("Power guard trips", str(status.get("brownout_trips", "—")),
+                    "Disconnects under load since the last adaptive ceiling reset."),
+                Row("Check connection", "↻", "Check the USB strip and start the lighting service if needed.",
+                    self.retry),
+            ]
+        return [
+            Row("Keep settings", detail="Back returns without changing anything.", action=self.back),
+            Row("Restore defaults", detail="Replace all lighting settings and clear the adaptive ceiling.",
+                action=partial(self.send, "reset_defaults")),
         ]
 
-        # Ensure background daemon is running
-        if not ipc_call({"cmd": "get_status"}).get("ok"):
-            subprocess.Popen(["/usr/local/bin/nanoleaf-daemon"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.after(450, self.poll_status)
+    def render(self):
+        self.rows = self.page_rows()
+        row = self.rows[self.index]
+        heading = row.label if self.page != "preview" else "Capture & LED output"
+        detail = row.detail
+        if self.notice:
+            detail = f"{self.notice}\n\n{detail}" if self.page != "preview" else self.notice
+        elif self.page == "home" or (self.page != "preview" and not self.status.get("ok")):
+            detail = f"{self.status_message}\n\n{detail}"
+        back_hint = "Close" if self.page == "home" else "Go back"
+        control = "← →  Adjust" if row.adjust else "OK  Select" if row.action else ""
+        if row.adjust and row.action:
+            control += "     OK  Toggle"
+        self.deck.title = TITLES[self.page]
+        self.deck.color = row.color
+        self.deck.preview = (self.cfg, self.status.get("leds", [])) if self.page == "preview" and self.cfg else None
+        self.deck.show([(item.label, item.value, item.meter) for item in self.rows],
+                       self.index, heading, detail,
+                       f"↑ ↓  Browse     {control}     Back  {back_hint}")
 
-        # --- Header ---
-        header = tk.Frame(self, bg=BG_CANVAS)
-        header.pack(fill="x", padx=54, pady=(32, 12))
-
-        title_box = tk.Frame(header, bg=BG_CANVAS)
-        title_box.pack(side="left")
-        tk.Label(title_box, text="NANOLEAF AMBIENT STUDIO", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=BG_CANVAS).pack(anchor="w")
-        tk.Label(title_box, text="USB HID Lightstrip & Screen Mirror", font=("DejaVu Sans", 28, "bold"), fg=IVORY, bg=BG_CANVAS).pack(anchor="w")
-
-        badges = tk.Frame(header, bg=BG_CANVAS)
-        badges.pack(side="right", anchor="center")
-        self.usb_badge = PillBadge(badges, text="USB: Checking...", fg=STONE, bg=BG_CARD)
-        self.usb_badge.pack(side="left", padx=8)
-        self.power_badge = PillBadge(badges, text="Power: --", fg=AMBER, bg=BG_CARD)
-        self.power_badge.pack(side="left", padx=8)
-
-        # --- Navigation Hint ---
-        tk.Label(
-            self,
-            text="Up/Down: Select   |   Left/Right: Adjust or Switch Tab   |   OK: Activate   |   Back: Close",
-            font=("DejaVu Sans", 14), fg=STONE, bg=BG_CANVAS,
-        ).pack(anchor="w", padx=54, pady=(0, 14))
-
-        # --- Main Two-Column Workspace ---
-        main = tk.Frame(self, bg=BG_CANVAS)
-        main.pack(fill="both", expand=True, padx=54, pady=(0, 32))
-        main.columnconfigure(0, weight=42, uniform="cols")
-        main.columnconfigure(1, weight=58, uniform="cols")
-        main.rowconfigure(0, weight=1)
-
-        # Left Column: Live Screen + 75-LED Virtual Halo Visualizer
-        left_card = RoundedCard(main, radius=24, bg_color=BG_CARD, pad_x=24, pad_y=22)
-        left_card.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
-
-        tk.Label(left_card.inner, text="LIVE CAPTURE & LED HALO", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=BG_CARD).pack(anchor="w")
-        self.stats_lbl = tk.Label(left_card.inner, text="30.0 FPS  â€¢  75 LEDs", font=("DejaVu Sans", 15), fg=STONE, bg=BG_CARD)
-        self.stats_lbl.pack(anchor="w", pady=(2, 14))
-
-        self.halo_canvas = tk.Canvas(left_card.inner, bg=BG_CARD, highlightthickness=0, bd=0, height=300)
-        self.halo_canvas.pack(fill="x", pady=(0, 16))
-
-        # Static Color Swatch Strip
-        tk.Label(left_card.inner, text="STATIC COLOR PALETTE (OK ON SWATCH)", font=("DejaVu Sans", 12, "bold"), fg=STONE, bg=BG_CARD).pack(anchor="w", pady=(4, 8))
-        self.swatch_canvas = tk.Canvas(left_card.inner, bg=BG_CARD, highlightthickness=0, bd=0, height=58)
-        self.swatch_canvas.pack(fill="x", pady=(0, 14))
-
-        self.brownout_lbl = tk.Label(
-            left_card.inner,
-            text="Adaptive Brownout Guard monitors USB 5V load and prevents white-screen resets.",
-            font=("DejaVu Sans", 13), fg=STONE, bg=BG_CARD, wraplength=460, justify="left",
-        )
-        self.brownout_lbl.pack(anchor="w", pady=(6, 0))
-
-        # Right Column: Tabbed Parameter Deck
-        right_card = RoundedCard(main, radius=24, bg_color=BG_CARD, pad_x=24, pad_y=22)
-        right_card.grid(row=0, column=1, sticky="nsew", padx=(16, 0))
-
-        self.tab_canvas = tk.Canvas(right_card.inner, bg=BG_CARD, highlightthickness=0, bd=0, height=52)
-        self.tab_canvas.pack(fill="x", pady=(0, 14))
-
-        self.rows_frame = tk.Frame(right_card.inner, bg=BG_CARD)
-        self.rows_frame.pack(fill="both", expand=True)
-
-        self.bind("<Up>", self.on_up)
-        self.bind("<Down>", self.on_down)
-        self.bind("<Left>", self.on_left)
-        self.bind("<Right>", self.on_right)
-        self.bind("<Return>", self.on_enter)
-        self.bind("<Prior>", lambda e: self.switch_tab(-1))
-        self.bind("<Next>", lambda e: self.switch_tab(1))
-
-        self.poll_status()
-        self.after(200, self.build_tab_ui)
-
-    def get_tab_items(self):
-        c = self.cfg
-        mode = c.get("mode", "mirror")
-        if self.tab_idx == 0:
-            return [
-                {"type": "tab_bar", "label": "Section Tab"},
-                {"type": "mode", "id": "mirror", "label": "Mode: Screen Mirror (Live Ambient)", "active": mode == "mirror"},
-                {"type": "mode", "id": "static", "label": "Mode: Static Color", "active": mode == "static"},
-                {"type": "swatch_row", "label": "Static Color Preset"},
-                {"type": "action", "id": "custom_color", "label": "Pick Custom RGB Color..."},
-                {"type": "mode", "id": "config_test", "label": "Mode: Test Zone Mapping (R/G/B/Y)", "active": mode == "config_test"},
-                {"type": "mode", "id": "chase", "label": "Mode: Green LED Chase", "active": mode == "chase"},
-                {"type": "mode", "id": "off", "label": "Mode: Lights Off (Standby)", "active": mode == "off"},
-                {"type": "slider", "key": "max_brightness", "label": "Max Total Brightness / Power", "min": 20, "max": 100, "step": 5, "fmt": "{:.0f}%"},
-                {"type": "toggle", "key": "adaptive_guard", "label": "Adaptive USB Brownout Guard"},
-                {"type": "action", "id": "reset_brownout", "label": "Reset Adaptive Power Ceiling"},
-            ]
-        elif self.tab_idx == 1:
-            return [
-                {"type": "tab_bar", "label": "Section Tab"},
-                {"type": "slider", "key": "saturation_boost", "label": "Saturation Boost", "min": 0.5, "max": 2.5, "step": 0.1, "fmt": "{:.2f}x"},
-                {"type": "slider", "key": "gamma_correction", "label": "Gamma Correction", "min": 0.4, "max": 2.0, "step": 0.05, "fmt": "{:.2f}"},
-                {"type": "slider", "key": "min_brightness", "label": "Minimum Ambient Floor", "min": 0, "max": 60, "step": 3, "fmt": "{:.0f}"},
-                {"type": "slider", "key": "color_smoothing", "label": "Temporal Smoothing", "min": 0.0, "max": 0.95, "step": 0.05, "fmt": "{:.2f}"},
-                {"type": "slider", "key": "rgb_r", "label": "RGB Red Gain", "min": 0, "max": 200, "step": 5, "fmt": "{:.0f}%"},
-                {"type": "slider", "key": "rgb_g", "label": "RGB Green Gain", "min": 0, "max": 200, "step": 5, "fmt": "{:.0f}%"},
-                {"type": "slider", "key": "rgb_b", "label": "RGB Blue Gain", "min": 0, "max": 200, "step": 5, "fmt": "{:.0f}%"},
-                {"type": "slider", "key": "cmy_c", "label": "CMY Cyan Subtract", "min": 0, "max": 100, "step": 5, "fmt": "{:.0f}%"},
-                {"type": "slider", "key": "cmy_m", "label": "CMY Magenta Subtract", "min": 0, "max": 100, "step": 5, "fmt": "{:.0f}%"},
-                {"type": "slider", "key": "cmy_y", "label": "CMY Yellow Subtract", "min": 0, "max": 100, "step": 5, "fmt": "{:.0f}%"},
-            ]
-        else:
-            return [
-                {"type": "tab_bar", "label": "Section Tab"},
-                {"type": "toggle", "key": "detect_letterbox", "label": "Suppress LEDs in Detected Letterbox Bars"},
-                {"type": "slider", "key": "capture_scale", "label": "Capture Downscale Divisor", "min": 1.0, "max": 4.0, "step": 0.25, "fmt": "{:.2f}x"},
-                {"type": "slider", "key": "sample_range_scale", "label": "Edge Sample Radius Scale", "min": 0.25, "max": 3.0, "step": 0.25, "fmt": "{:.2f}x"},
-                {"type": "range", "zone": "top", "idx": 0, "label": "Top Zone Start LED (Red)"},
-                {"type": "range", "zone": "top", "idx": 1, "label": "Top Zone End LED (Red)"},
-                {"type": "range", "zone": "right", "idx": 0, "label": "Right Zone Start LED (Green)"},
-                {"type": "range", "zone": "right", "idx": 1, "label": "Right Zone End LED (Green)"},
-                {"type": "range", "zone": "bottom", "idx": 0, "label": "Bottom Zone Start LED (Blue)"},
-                {"type": "range", "zone": "bottom", "idx": 1, "label": "Bottom Zone End LED (Blue)"},
-                {"type": "range", "zone": "left", "idx": 0, "label": "Left Zone Start LED (Yellow)"},
-                {"type": "range", "zone": "left", "idx": 1, "label": "Left Zone End LED (Yellow)"},
-                {"type": "action", "id": "reset_defaults", "label": "Restore All Factory Defaults"},
-                {"type": "action", "id": "close", "label": "Close Studio  (Back)"},
-            ]
-
-    def draw_tabs(self):
-        c = self.tab_canvas
-        c.delete("all")
-        w = max(400, c.winfo_width())
-        h = 48
-        tab_w = (w - 16) / 3.0
-        for i, title in enumerate(self.tabs):
-            x1 = i * (tab_w + 8)
-            x2 = x1 + tab_w
-            active = (i == self.tab_idx)
-            focused = active and (self.row_idx == 0)
-            fill = AMBER if active else BG_ELEVATED
-            outline = IVORY if focused else (AMBER if active else BORDER_SUB)
-            fg = BG_CANVAS if active else STONE
-            draw_rounded_rect(c, x1 + 1, 2, x2 - 1, h - 2, r=16, fill=fill, outline=outline, width=2 if focused else 1)
-            c.create_text((x1 + x2) / 2.0, h / 2.0, text=title, fill=fg, font=("DejaVu Sans", 13, "bold"))
-
-    def draw_swatches(self):
-        c = self.swatch_canvas
-        c.delete("all")
-        w = max(360, c.winfo_width())
-        n = len(SWATCHES)
-        gap = 8
-        box_w = (w - gap * (n - 1)) / float(n)
-        items = self.get_tab_items()
-        row_focused = (self.tab_idx == 0 and self.row_idx < len(items) and items[self.row_idx]["type"] == "swatch_row")
-        for i, (_, rgb) in enumerate(SWATCHES):
-            x1 = i * (box_w + gap)
-            x2 = x1 + box_w
-            hex_col = f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
-            selected = (i == self.swatch_idx)
-            outline = IVORY if (row_focused and selected) else (AMBER if selected else BORDER_SUB)
-            draw_rounded_rect(c, x1 + 1, 4, x2 - 1, 50, r=14, fill=hex_col, outline=outline, width=3 if selected else 1)
-
-    def draw_halo(self):
-        c = self.halo_canvas
-        c.delete("all")
-        w = max(360, c.winfo_width())
-        h = max(240, c.winfo_height())
-
-        pad_x, pad_y = 26, 22
-        scr_x1, scr_y1 = pad_x, pad_y
-        scr_x2, scr_y2 = w - pad_x, h - pad_y
-
-        # Screen bezel
-        draw_rounded_rect(c, scr_x1, scr_y1, scr_x2, scr_y2, r=18, fill="#08080A", outline=BORDER_SUB, width=2)
-
-        if self.preview_photo is not None:
-            c.create_image((scr_x1 + scr_x2) / 2.0, (scr_y1 + scr_y2) / 2.0, image=self.preview_photo)
-        else:
-            mode_txt = self.cfg.get("mode", "mirror").upper()
-            c.create_text((scr_x1 + scr_x2) / 2.0, (scr_y1 + scr_y2) / 2.0, text=f"MODE: {mode_txt}", fill=STONE, font=("DejaVu Sans", 16, "bold"))
-
-        # Render live LED dots around screen perimeter using configured ranges
-        if not self.live_leds or not self.cfg:
-            return
-
-        def plot_edge(rng, edge):
-            s, e = rng
-            if s == 0 and e == 0 and edge == "bottom":
-                return
-            step = 1 if s <= e else -1
-            idxs = list(range(s, e + step, step))
-            if edge == "left":
-                idxs.reverse()
-            cnt = len(idxs)
-            for k, led_i in enumerate(idxs):
-                if not (0 <= led_i < len(self.live_leds)):
-                    continue
-                r, g, b = self.live_leds[led_i]
-                col = f"#{r:02x}{g:02x}{b:02x}"
-                t = (k + 0.5) / max(1, cnt)
-                if edge == "top":
-                    px = scr_x1 + t * (scr_x2 - scr_x1)
-                    py = scr_y1 - 10
-                elif edge == "right":
-                    px = scr_x2 + 10
-                    py = scr_y1 + t * (scr_y2 - scr_y1)
-                elif edge == "bottom":
-                    px = scr_x1 + (1.0 - t) * (scr_x2 - scr_x1)
-                    py = scr_y2 + 10
-                else:
-                    px = scr_x1 - 10
-                    py = scr_y1 + t * (scr_y2 - scr_y1)
-                c.create_oval(px - 5, py - 5, px + 5, py + 5, fill=col, outline="")
-
-        plot_edge(self.cfg.get("top", [20, 54]), "top")
-        plot_edge(self.cfg.get("right", [55, 74]), "right")
-        plot_edge(self.cfg.get("bottom", [0, 0]), "bottom")
-        plot_edge(self.cfg.get("left", [0, 19]), "left")
-
-    def build_tab_ui(self):
-        self.draw_tabs()
-        self.draw_swatches()
-        for w in self.rows_frame.winfo_children():
-            w.destroy()
-
-        items = self.get_tab_items()
-        if self.row_idx >= len(items):
-            self.row_idx = len(items) - 1
-
-        for idx, item in enumerate(items):
-            if item["type"] == "tab_bar":
-                continue
-            focused = (idx == self.row_idx)
-            row_bg = BG_FOCUS if focused else BG_ELEVATED
-            row_border = AMBER if focused else BORDER_SUB
-
-            card = RoundedCard(
-                self.rows_frame, radius=14, bg_color=row_bg, border_color=row_border,
-                border_width=2 if focused else 1, pad_x=18, pad_y=8, parent_bg=BG_CARD
-            )
-            card.pack(fill="x", pady=3)
-
-            tk.Label(
-                card.inner, text=item["label"],
-                font=("DejaVu Sans", 14, "bold" if focused else "normal"),
-                fg=AMBER_SOFT if focused else IVORY, bg=row_bg,
-            ).pack(side="left")
-
-            itype = item["type"]
-            if itype == "mode":
-                badge_txt = "ACTIVE" if item["active"] else "SELECT"
-                badge_fg = BG_CANVAS if item["active"] else STONE
-                badge_bg = MINT if item["active"] else BG_CARD
-                tk.Label(card.inner, text=f"  {badge_txt}  ", font=("DejaVu Sans", 12, "bold"), fg=badge_fg, bg=badge_bg).pack(side="right")
-
-            elif itype == "swatch_row":
-                name, rgb = SWATCHES[self.swatch_idx]
-                tk.Label(card.inner, text=f"< {name} ({rgb[0]},{rgb[1]},{rgb[2]}) >", font=("DejaVu Sans", 13, "bold"), fg=AMBER, bg=row_bg).pack(side="right")
-
-            elif itype == "toggle":
-                val = bool(self.cfg.get(item["key"], True))
-                tk.Label(
-                    card.inner, text="  ENABLED  " if val else "  DISABLED  ",
-                    font=("DejaVu Sans", 12, "bold"),
-                    fg=BG_CANVAS if val else STONE,
-                    bg=MINT if val else BG_CARD,
-                ).pack(side="right")
-
-            elif itype == "slider":
-                val = float(self.cfg.get(item["key"], item["min"]))
-                ratio = (val - item["min"]) / max(0.001, (item["max"] - item["min"]))
-                right_box = tk.Frame(card.inner, bg=row_bg)
-                right_box.pack(side="right")
-                meter = RoundedMeter(right_box, value=ratio, fill_color=AMBER if focused else STONE, track_color=BG_CARD, parent_bg=row_bg, height=12)
-                meter.configure(width=140)
-                meter.pack(side="left", padx=(0, 12))
-                tk.Label(right_box, text=item["fmt"].format(val), font=("DejaVu Sans", 14, "bold"), fg=IVORY, bg=row_bg, width=7, anchor="e").pack(side="right")
-
-            elif itype == "range":
-                z = self.cfg.get(item["zone"], [0, 0])
-                val = int(z[item["idx"]])
-                tk.Label(card.inner, text=f"<  LED #{val}  >", font=("DejaVu Sans", 14, "bold"), fg=AMBER if focused else IVORY, bg=row_bg).pack(side="right")
-
-            elif itype == "action":
-                tk.Label(card.inner, text="OK >", font=("DejaVu Sans", 13, "bold"), fg=AMBER if focused else STONE, bg=row_bg).pack(side="right")
-
-    def send_patch(self, patch):
-        self.cfg.update(patch)
-        ipc_call({"cmd": "update", "patch": patch})
-        self.build_tab_ui()
-
-    def switch_tab(self, delta):
-        self.tab_idx = (self.tab_idx + delta) % len(self.tabs)
-        self.row_idx = 0
-        self.build_tab_ui()
-
-    def on_up(self, _):
-        items = self.get_tab_items()
-        self.row_idx = (self.row_idx - 1) % len(items)
-        self.build_tab_ui()
-
-    def on_down(self, _):
-        items = self.get_tab_items()
-        self.row_idx = (self.row_idx + 1) % len(items)
-        self.build_tab_ui()
-
-    def on_left(self, _):
-        items = self.get_tab_items()
-        item = items[self.row_idx]
-        if item["type"] == "tab_bar":
-            self.switch_tab(-1)
-        elif item["type"] == "swatch_row":
-            self.swatch_idx = (self.swatch_idx - 1) % len(SWATCHES)
-            _, rgb = SWATCHES[self.swatch_idx]
-            self.send_patch({"mode": "static", "static_color": rgb})
-        elif item["type"] == "toggle":
-            k = item["key"]
-            self.send_patch({k: not bool(self.cfg.get(k, True))})
-        elif item["type"] == "slider":
-            k = item["key"]
-            cur = float(self.cfg.get(k, item["min"]))
-            nxt = round(max(item["min"], cur - item["step"]), 2)
-            if isinstance(item["step"], int):
-                nxt = int(nxt)
-            self.send_patch({k: nxt})
-        elif item["type"] == "range":
-            z = list(self.cfg.get(item["zone"], [0, 0]))
-            z[item["idx"]] = max(0, int(z[item["idx"]]) - 1)
-            self.send_patch({item["zone"]: z})
-
-    def on_right(self, _):
-        items = self.get_tab_items()
-        item = items[self.row_idx]
-        if item["type"] == "tab_bar":
-            self.switch_tab(1)
-        elif item["type"] == "swatch_row":
-            self.swatch_idx = (self.swatch_idx + 1) % len(SWATCHES)
-            _, rgb = SWATCHES[self.swatch_idx]
-            self.send_patch({"mode": "static", "static_color": rgb})
-        elif item["type"] == "toggle":
-            k = item["key"]
-            self.send_patch({k: not bool(self.cfg.get(k, True))})
-        elif item["type"] == "slider":
-            k = item["key"]
-            cur = float(self.cfg.get(k, item["min"]))
-            nxt = round(min(item["max"], cur + item["step"]), 2)
-            if isinstance(item["step"], int):
-                nxt = int(nxt)
-            self.send_patch({k: nxt})
-        elif item["type"] == "range":
-            z = list(self.cfg.get(item["zone"], [0, 0]))
-            z[item["idx"]] = min(300, int(z[item["idx"]]) + 1)
-            self.send_patch({item["zone"]: z})
-
-    def on_enter(self, _):
-        items = self.get_tab_items()
-        item = items[self.row_idx]
-        itype = item["type"]
-        if itype == "tab_bar":
-            self.switch_tab(1)
-        elif itype == "mode":
-            self.send_patch({"mode": item["id"]})
-        elif itype == "swatch_row":
-            _, rgb = SWATCHES[self.swatch_idx]
-            self.send_patch({"mode": "static", "static_color": rgb})
-        elif itype == "toggle":
-            k = item["key"]
-            self.send_patch({k: not bool(self.cfg.get(k, True))})
-        elif itype == "action":
-            aid = item["id"]
-            if aid == "custom_color":
-                res = colorchooser.askcolor(initialcolor=tuple(self.cfg.get("static_color", [255, 145, 45])))
-                if res and res[0]:
-                    rgb = [int(v) for v in res[0]]
-                    self.send_patch({"mode": "static", "static_color": rgb})
-            elif aid == "reset_brownout":
-                ipc_call({"cmd": "reset_brownout"})
-            elif aid == "reset_defaults":
-                ipc_call({"cmd": "reset_defaults"})
-            elif aid == "close":
-                self.destroy()
-
-    def poll_status(self):
-        resp = ipc_call({"cmd": "get_status"})
-        if resp.get("ok"):
-            first_load = not bool(self.cfg)
-            self.cfg = resp.get("config", self.cfg)
-            self.live_leds = resp.get("leds", [])
-            conn = resp.get("connected", False)
-            fps = resp.get("fps", 0.0)
-            led_cnt = resp.get("led_count", 75)
-            eff_cap = resp.get("effective_cap", 85)
-            trips = resp.get("brownout_trips", 0)
-            load_pct = resp.get("load_pct", 0.0)
-
-            if conn:
-                self.usb_badge.set_badge("USB HID: Connected", fg=BG_CANVAS, bg=MINT, border=MINT)
+    def tick(self):
+        repaint = False
+        if self.pending_status is not None and self.pending_status.done():
+            status = self.pending_status.result()
+            self.pending_status = None
+            self.next_poll = monotonic() + .30
+            repaint = self.status != status or self.start_requested or self.page == "preview"
+            self.status = status
+            if status.get("ok"):
+                self.start_error = ""
+                self.cfg = status["config"].copy()
+                self.status_message = ("USB lightstrip connected." if status.get("connected")
+                                       else "Searching for USB lightstrip. Check its USB connection.")
+                if self.notice == "Checking USB and the lighting service…":
+                    self.notice = ""
             else:
-                self.usb_badge.set_badge("USB HID: Searching...", fg=BG_CANVAS, bg=CORAL, border=CORAL)
-
-            trip_txt = f" ({trips} guard trips)" if trips else ""
-            self.power_badge.set_badge(f"Cap: {eff_cap:.0f}%  â€¢  Load: {load_pct:.0f}%{trip_txt}", fg=AMBER_SOFT, bg=BG_CARD, border=AMBER)
-            self.stats_lbl.config(text=f"{fps:.1f} FPS  â€¢  {led_cnt} Active LEDs  â€¢  X11 Fast Capture")
-
-            if os.path.exists(PREVIEW_PATH):
-                try:
-                    self.preview_photo = tk.PhotoImage(file=PREVIEW_PATH)
-                except Exception:
-                    try:
-                        from PIL import Image, ImageTk
-                        im = Image.open(PREVIEW_PATH)
-                        self.preview_photo = ImageTk.PhotoImage(im)
-                    except Exception:
-                        pass
-
-            self.draw_halo()
-            if first_load:
-                self.build_tab_ui()
-
-        self.after(220, self.poll_status)
+                if self.start_requested:
+                    self.start_error = "" if status.get("missing") else status["error"]
+                self.status_message = self.start_error or status["error"]
+                if self.notice == "Checking USB and the lighting service…":
+                    self.notice = ""
+            self.start_requested = False
+        if self.pending_change is not None and self.pending_change.done():
+            result = self.pending_change.result()
+            self.pending_change = None
+            # The existing daemon queues writes before acknowledging them. Give
+            # it a frame to apply the change before requesting another snapshot.
+            self.next_poll = monotonic() + .30
+            repaint = True
+            if result.get("ok"):
+                command = self.command["cmd"]
+                if command == "update":
+                    self.cfg.update(self.command["patch"])
+                elif command == "reset_defaults":
+                    self.cfg.clear()
+                    if self.page == "reset":
+                        self.back()
+                    self.notice = "Default settings requested."
+                elif command == "reset_brownout":
+                    self.notice = "Adaptive ceiling reset requested."
+            else:
+                self.notice = result["error"]
+        if repaint:
+            self.render()
+        if self.pending_status is None and self.pending_change is None and monotonic() >= self.next_poll:
+            self.pending_status = self.worker.submit(self.service.status)
+        self.tick_id = self.after(30, self.tick)
 
 
 if __name__ == "__main__":

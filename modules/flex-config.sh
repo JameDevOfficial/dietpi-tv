@@ -36,6 +36,7 @@ ARTWORK = {
     "limusic": (f"{LIMUSIC}/ui/src/lib/assets/favicon.svg", None, "#173444"),
     "bluetooth": (f"{SIMPLE}/icons/bluetooth.svg", "#8BC1FF", "#172C52"),
     "vlc": (f"{SIMPLE}/icons/vlcmediaplayer.svg", "#FFA455", "#39282E"),
+    "photos": (f"{LUCIDE}/icons/image.svg", "#FFE2B8", "#3B2A31"),
     "options": (f"{LUCIDE}/icons/layout-grid.svg", "#D1E6FF", "#192C45"),
     "apps": (f"{LUCIDE}/icons/shopping-bag.svg", "#DCCFFF", "#25263E"),
     "nanoleaf": (f"{LUCIDE}/icons/lightbulb.svg", "#F2C6E2", "#2B213E"),
@@ -144,19 +145,105 @@ if [[ -x /usr/bin/vlc ]]; then
     MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=VLC;${ICON_DIR}/vlc.png;/usr/local/bin/launch-vlc")
     MAIN_APP_INDEX=$((MAIN_APP_INDEX + 1))
 fi
-MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=Options;${ICON_DIR}/options.png;:submenu Options")
+if [[ -x /usr/bin/feh ]]; then
+    MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=Photos;${ICON_DIR}/photos.png;/usr/local/bin/launch-photos")
+fi
 
-FLEX_WALLPAPER=$(python3 - "$FLEX_CFG_DIR/config.ini" << 'PYEOF'
+MAIN_APP_MENU=$(python3 - "$TARGET_HOME" "${MAIN_APP_ENTRIES[@]}" << 'PYEOF'
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+sys.path.insert(0, "/usr/local/lib")
+from tv_wallpaper import read_config, section_span
+
+
+def read_list(path):
+    try:
+        values = json.loads(read_config(path)[0])
+    except (OSError, ValueError):
+        return []
+    return values if isinstance(values, list) else []
+
+
+home = Path(sys.argv[1])
+flex_dir = home / ".config/flex-launcher"
+manifest = flex_dir / "available-apps.json"
+hidden_path = home / ".config/dietpi-tv/hidden-apps.json"
+try:
+    hidden = json.loads(read_config(hidden_path)[0])
+    if not isinstance(hidden, list) or not all(
+        isinstance(command, str) and re.fullmatch(r"/[^\s;]+", command) for command in hidden
+    ):
+        hidden = None
+except FileNotFoundError:
+    hidden = []
+except (OSError, ValueError):
+    hidden = None
+
+# The installation probes own the bundled tiles. Preserve custom app tiles
+# from both the old Home menu and the manifest left by the app store.
+stock = {f"/usr/local/bin/launch-{name}" for name in
+         ("fladder", "youtube", "limusic", "bluetooth-audio", "vlc", "photos")}
+settings = {f"/usr/local/bin/tv-{name}" for name in
+            ("app-store", "nanoleaf", "sysinfo", "wifi", "av-settings", "overlay.py", "updates")}
+try:
+    config = read_config(flex_dir / "config.ini")[0].splitlines()
+    span = section_span(config, "Main")
+    old_menu = config[span[0]:span[1]] if span else None
+except (OSError, ValueError):
+    old_menu = None
+
+app_entry = re.compile(r"\s*Entry\d+=([^;]+;[^;]*;[ \t]*(/[^;\s]+))[ \t]*")
+apps = {}
+for line in [*sys.argv[2:], *(old_menu or []), *read_list(manifest)]:
+    if not isinstance(line, str) or "\n" in line or "\r" in line:
+        continue
+    if entry := app_entry.fullmatch(line):
+        apps.setdefault(entry[2], entry[1])
+
+installed = {entry.rsplit(";", 1)[1] for entry in sys.argv[2:]}
+excluded = (stock - installed) | settings
+apps = {command: entry for command, entry in apps.items() if command not in excluded}
+inventory = [f"Entry{index}={entry}" for index, entry in enumerate(apps.values(), start=1)]
+
+fd, temporary = tempfile.mkstemp(dir=flex_dir, prefix=".available-apps-")
+pending = Path(temporary)
+try:
+    with open(fd, "w", encoding="utf-8") as file:
+        json.dump(inventory, file, ensure_ascii=False, indent=2)
+        file.write("\n")
+    pending.replace(manifest)
+finally:
+    pending.unlink(missing_ok=True)
+
+if hidden is None and old_menu is not None:
+    # A corrupt preference file must not make previously hidden tiles visible.
+    # Keep the existing selection while still refreshing the full inventory.
+    old_visible = {entry[2] for line in old_menu if (entry := app_entry.fullmatch(line))}
+    hidden = apps.keys() - old_visible
+visible = [entry for command, entry in apps.items() if command not in (hidden or ())]
+visible.append(f"Options;{flex_dir}/assets/icons/options.png;:submenu Options")
+for index, entry in enumerate(visible, start=1):
+    print(f"Entry{index}={entry}")
+PYEOF
+)
+
+FLEX_THEME=$(python3 - "$FLEX_CFG_DIR/config.ini" << 'PYEOF'
 import sys
 sys.path.insert(0, "/usr/local/lib")
-from tv_wallpaper import COLORS, current, install_wallpapers, wallpaper_path
+from tv_wallpaper import COLORS, accent, current, install_wallpapers, wallpaper_path
 
 config = sys.argv[1]
 name = current(config)
 install_wallpapers(config)
-print(f"Image={wallpaper_path(name, config)}\nColor={COLORS[name]}")
+print(f"{accent(name)}\nImage={wallpaper_path(name, config)}\nColor={COLORS[name]}")
 PYEOF
 )
+FLEX_ACCENT=${FLEX_THEME%%$'\n'*}
+FLEX_WALLPAPER=${FLEX_THEME#*$'\n'}
 FLEX_CONFIG_TMP=$(mktemp "$FLEX_CFG_DIR/.config.ini.XXXXXX")
 cat > "$FLEX_CONFIG_TMP" << EOF
 [General]
@@ -183,7 +270,7 @@ VCenter=52%
 Enabled=true
 Font=${FONT_PATH}
 FontSize=34
-Color=#F5FAFF
+Color=${FLEX_ACCENT}
 Opacity=100%
 Shadows=false
 OversizeMode=Shrink
@@ -195,7 +282,7 @@ Enabled=false
 
 [Scroll Indicators]
 Enabled=true
-FillColor=#80E8DA
+FillColor=${FLEX_ACCENT}
 OutlineSize=0
 Opacity=100%
 
@@ -218,7 +305,7 @@ Enabled=false
 Hotkey1=#08;:back
 
 [Main]
-$(printf '%s\n' "${MAIN_APP_ENTRIES[@]}")
+${MAIN_APP_MENU}
 
 [Options]
 Entry1=Apps;${ICON_DIR}/apps.png;/usr/local/bin/tv-app-store

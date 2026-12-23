@@ -1,5 +1,7 @@
 """Local runtime checks. Set TV_TEST_XVFB=1 to enable isolated Tk tests."""
 
+import atexit
+import gc
 import importlib
 import os
 import re
@@ -8,8 +10,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
+from contextlib import ExitStack
+from functools import lru_cache
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -44,6 +49,39 @@ def heredocs(source):
 def sources():
     return [ROOT / "installer.sh", ROOT / "build-installer.sh",
             *sorted((ROOT / "modules").glob("*.sh"))]
+
+
+def stop_xvfb(server):
+    try:
+        server.terminate()
+        server.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait()
+    finally:
+        server.stdout.close()
+
+
+@lru_cache(maxsize=1)
+def xvfb_session(executable):
+    # Tk/Xlib can retain display resources after a window is destroyed.
+    # Keep one isolated X server alive across GUI test classes in this process.
+    with ExitStack() as cleanup:
+        directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="tv-runtime-", dir=TEMP_BASE)))
+        log_path = directory / "Xvfb.log"
+        with log_path.open("w") as log:
+            server = subprocess.Popen(
+                [executable, "-displayfd", "1", "-screen", "0", "1280x720x24",
+                 "-nolisten", "tcp", "-noreset"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True,
+            )
+        cleanup.callback(stop_xvfb, server)
+        ready, _, _ = select.select([server.stdout], [], [], 5)
+        display = server.stdout.readline().strip() if ready else ""
+        if not display.isdecimal():
+            raise unittest.SkipTest(f"Xvfb failed to start: {log_path.read_text().strip()}")
+        atexit.register(cleanup.pop_all().close)
+        return directory, f":{display}"
 
 
 class GeneratedRuntimeTests(unittest.TestCase):
@@ -108,39 +146,15 @@ class TkRuntimeTests(unittest.TestCase):
         except ImportError as error:
             raise unittest.SkipTest(f"Tk runtime dependency unavailable: {error}") from error
 
-        temp = tempfile.TemporaryDirectory(prefix="tv-runtime-", dir=TEMP_BASE)
-        cls.addClassCleanup(temp.cleanup)
-        cls.directory = Path(temp.name)
-        log_path = cls.directory / "Xvfb.log"
-        with log_path.open("w") as log:
-            server = subprocess.Popen(
-                [xvfb, "-displayfd", "1", "-screen", "0", "1280x720x24",
-                 "-nolisten", "tcp"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True,
-            )
-        cls.addClassCleanup(cls.stop_server, server)
-        ready, _, _ = select.select([server.stdout], [], [], 5)
-        display = server.stdout.readline().strip() if ready else ""
-        if not display.isdecimal():
-            raise unittest.SkipTest(f"Xvfb failed to start: {log_path.read_text().strip()}")
+        cls.directory, display = xvfb_session(xvfb)
         overrides = patch.dict(os.environ, {
-            "DISPLAY": f":{display}", "XAUTHORITY": str(cls.directory / "Xauthority"),
+            "DISPLAY": display, "XAUTHORITY": str(cls.directory / "Xauthority"),
         })
         overrides.start()
         cls.addClassCleanup(overrides.stop)
 
-    @staticmethod
-    def stop_server(server):
-        try:
-            server.terminate()
-            server.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait()
-        finally:
-            server.stdout.close()
-
     def setUp(self):
+        self.addCleanup(gc.collect)
         temp = tempfile.TemporaryDirectory(dir=self.directory)
         self.addCleanup(temp.cleanup)
         self.runtime_dir = Path(temp.name)
@@ -150,6 +164,7 @@ class TkRuntimeTests(unittest.TestCase):
         self.enterContext(patch.dict(sys.modules))
         self.enterContext(patch.object(sys, "path", sys.path.copy()))
         self.load_python("shared-ui", "tv_ui.py", "tv_ui")
+        self.wallpaper = self.load_python("tv-session", "tv_wallpaper.py", "tv_wallpaper")
         self.surface = self.load_python("tv-session", "tv_surface.py", "tv_surface")
         self.audio = self.load_python("tv-session", "tv_audio.py", "tv_audio")
         self.tone = {"bass": 0, "treble": 0, "output": "fixture.hdmi"}
@@ -207,6 +222,15 @@ class TkRuntimeTests(unittest.TestCase):
         self.assertIsNotNone(target, f"no focused widget for {keysym}")
         target.event_generate(f"<KeyPress-{keysym}>", when="now")
         window.update()
+
+    def wait_for(self, window, predicate, description, timeout=1):
+        start = time.monotonic()
+        while time.monotonic() - start < timeout:
+            window.update()
+            if predicate():
+                return time.monotonic() - start
+            time.sleep(.005)
+        self.fail(f"Timed out waiting for {description}")
 
     @staticmethod
     def text_items(deck):
@@ -266,10 +290,15 @@ class TkRuntimeTests(unittest.TestCase):
         overlay.read_soc_temperature = Mock(return_value=None)
         overlay.log_event = Mock()
         overlay.subprocess = types.SimpleNamespace()
+        overlay.BlueZ = Mock(return_value=Mock(playback=Mock(return_value=(True, None))))
         window = self.new_window(overlay.ControlOverlay)
-        window.update()
+        self.wait_for(window, lambda: window.deck.winfo_viewable() and self.text_items(window.deck),
+                      "first visible Quick Controls paint")
         self.assert_deck_layout(window.deck)
+        self.assertIn("Quick Controls", dict(self.text_items(window.deck)))
+        self.wait_for(window, lambda: window.volume == 42, "initial volume")
         self.key(window, "Right")
+        self.wait_for(window, lambda: window.volume == 47, "volume adjustment")
         overlay.command.assert_any_call(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "47%"])
 
         for _ in range(4):
@@ -288,12 +317,14 @@ class TkRuntimeTests(unittest.TestCase):
         self.assert_layout(bounds, window.winfo_width(), window.winfo_height())
         self.key(window, "Right")
         self.key(window, "Return")
+        self.wait_for(window, lambda: not window.pending_jobs, "first keyboard key delivery")
         overlay.command.assert_any_call(["xdotool", "key", "--clearmodifiers", "2"], timeout=1)
         window.set_focus(4, 0)
         self.key(window, "Return")
         self.assertEqual(window.button_rows[0][0]["text"], "!")
         window.set_focus(0, 0)
         self.key(window, "Return")
+        self.wait_for(window, lambda: not window.pending_jobs, "symbol key delivery")
         overlay.command.assert_any_call(
             ["xdotool", "key", "--clearmodifiers", "exclam"], timeout=1,
         )

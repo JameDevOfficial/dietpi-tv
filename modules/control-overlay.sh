@@ -2,26 +2,21 @@
 log "Installing TV remote control overlay..."
 cat > /usr/local/bin/tv-overlay.py << 'PYEOF'
 #!/usr/bin/env python3
-import json
+import fcntl
 import os
 import re
-import signal
 import socket
 import subprocess
 import sys
 import time
-import tkinter as tk
-import traceback
 from pathlib import Path
 
-sys.path.insert(0, "/usr/local/lib")
-FOCUS, BG_CANVAS, BORDER_SUB, IVORY, STONE = "#F5FAFF", "#091323", "#304663", "#F5FAFF", "#B4C6DF"
-
-TITLE = "TV Control Overlay"
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-PID_FILE = Path(RUNTIME_DIR) / "tv-overlay.pid"
-APP_STATE_FILE = Path(RUNTIME_DIR) / "tv-current-app"
-NANOLEAF_SOCKET = Path(RUNTIME_DIR) / "nanoleaf.sock"
+display = re.sub(r"^unix/?:", ":", os.environ.get("DISPLAY", ":0"))
+display = re.sub(r"\.\d+$", "", display)
+display = re.sub(r"[^a-zA-Z0-9._-]", "_", display)
+OVERLAY_SOCKET = Path(RUNTIME_DIR) / f"tv-overlay-{display}.sock"
+OVERLAY_LOCK = OVERLAY_SOCKET.with_suffix(".lock")
 LOG_FILE = Path("/tmp/dietpi-tv-overlay.log")
 
 
@@ -31,6 +26,79 @@ def log_event(message):
             log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
     except OSError:
         pass
+
+
+def request_overlay(message):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+            client.setblocking(False)
+            client.sendto(message, str(OVERLAY_SOCKET))
+        return True
+    except OSError:
+        return False
+
+
+def toggle_overlay():
+    if request_overlay(b"toggle"):
+        return
+    try:
+        with LOG_FILE.open("a", encoding="utf-8") as log:
+            subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "--show"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+                start_new_session=True,
+            )
+    except (OSError, subprocess.SubprocessError) as error:
+        log_event(f"failed to start overlay: {error}")
+
+
+def stop_overlay():
+    if request_overlay(b"stop"):
+        return
+    try:
+        # If the daemon was killed before cleanup, remove its socket only
+        # while holding the same lock used to publish a new one.
+        with OVERLAY_LOCK.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            OVERLAY_SOCKET.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+# The Green key normally sends one datagram. Avoid loading Tk on that path.
+if __name__ == "__main__":
+    if "--toggle" in sys.argv:
+        toggle_overlay()
+        sys.exit()
+    if "--stop" in sys.argv:
+        stop_overlay()
+        sys.exit()
+
+
+import json
+import queue
+import signal
+import tkinter as tk
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from typing import NamedTuple
+
+sys.path.insert(0, "/usr/local/lib")
+FOCUS, BG_CANVAS, BORDER_SUB, IVORY, STONE = "#F5FAFF", "#091323", "#304663", "#F5FAFF", "#B4C6DF"
+
+TITLE = "TV Control Overlay"
+APP_STATE_FILE = Path(RUNTIME_DIR) / "tv-current-app"
+NANOLEAF_SOCKET = Path(RUNTIME_DIR) / "nanoleaf.sock"
+ACCENT = "#80E8DA"
+BLUEZ = "org.bluez"
+PLAYER = f"{BLUEZ}.MediaPlayer1"
+TRANSPORT = f"{BLUEZ}.MediaTransport1"
+CONTROLLER = f"{BLUEZ}.MediaControl1"
+DEVICE = f"{BLUEZ}.Device1"
+AUDIO_SOURCE = "0000110a-0000-1000-8000-00805f9b34fb"
+AUDIO_SINK = "0000110b-0000-1000-8000-00805f9b34fb"
 
 
 def command(args, timeout=2):
@@ -133,35 +201,6 @@ def read_app_state():
         return "", 0
 
 
-def toggle_overlay():
-    log_event("overlay toggle requested")
-    try:
-        pid = int(PID_FILE.read_text().strip())
-        os.kill(pid, 0)
-        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
-        if os.path.abspath(__file__).encode() not in cmdline:
-            raise ValueError("stale overlay PID")
-        log_event(f"closing overlay pid={pid}")
-        os.kill(pid, signal.SIGTERM)
-        return
-    except (OSError, ValueError):
-        pass
-
-    try:
-        with LOG_FILE.open("a", encoding="utf-8") as log:
-            child = subprocess.Popen(
-                [sys.executable, os.path.abspath(__file__), "--show"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=log,
-                start_new_session=True,
-            )
-        log_event(f"started overlay pid={child.pid} display={os.environ.get('DISPLAY', '')}")
-        PID_FILE.write_text(str(child.pid))
-    except (OSError, subprocess.SubprocessError) as error:
-        log_event(f"failed to start overlay: {error}")
-
-
 def nanoleaf_request(payload):
     if not NANOLEAF_SOCKET.exists():
         try:
@@ -193,9 +232,380 @@ def nanoleaf_request(payload):
     return {}
 
 
-class ControlOverlay(tk.Tk):
+def media_milliseconds(value):
+    # AVRCP uses UINT32_MAX for an unknown position or duration.
+    return int(value) if isinstance(value, int) and 0 <= value < 0xffffffff else None
+
+
+def media_time(milliseconds):
+    if milliseconds is None:
+        return "—:—"
+    minutes, seconds = divmod(milliseconds // 1000, 60)
+    if minutes >= 60:
+        return f"{minutes // 60}:{minutes % 60:02d}:{seconds:02d}"
+    return f"{minutes}:{seconds:02d}"
+
+
+def media_text(value):
+    return " ".join(str(value).split())[:240] if isinstance(value, str) else ""
+
+
+class Playback(NamedTuple):
+    device: str
+    player: str
+    controller: str
+    status: str
+    title: str
+    artist: str
+    album: str
+    position: int | None
+    duration: int | None
+
+    @property
+    def active(self):
+        return self.status == "playing"
+
+
+def bluez_playback(objects, preferred=""):
+    candidates = {}
+    for interfaces in objects.values():
+        transport = interfaces.get(TRANSPORT, {})
+        device = str(transport.get("Device", ""))
+        uuid = str(transport.get("UUID", "")).lower()
+        uuids = {str(value).lower() for value in objects.get(device, {}).get(DEVICE, {}).get("UUIDs", ())}
+        # MediaControl/Player describe the remote source. A transport can also
+        # belong to headphones; don't treat a sink-only device as an input.
+        if (device and uuid in (AUDIO_SOURCE, AUDIO_SINK)
+                and not (AUDIO_SINK in uuids and AUDIO_SOURCE not in uuids)):
+            candidates[device] = candidates.get(device, False) or transport.get("State") == "active"
+
+    players = {}
+    for path, interfaces in objects.items():
+        if PLAYER in interfaces:
+            player = interfaces[PLAYER]
+            device = str(player.get("Device") or str(path).rpartition("/")[0])
+            if device:
+                players.setdefault(device, {})[str(path)] = player
+                candidates.setdefault(device, False)
+
+    sessions = []
+    for device, streaming in candidates.items():
+        interfaces = objects.get(device, {})
+        if not interfaces.get(DEVICE, {}).get("Connected", True):
+            continue
+        control = interfaces.get(CONTROLLER, {})
+        device_players = players.get(device, {})
+        player_path = str(control.get("Player", ""))
+        if player_path not in device_players:
+            player_path = max(device_players, key=lambda path: device_players[path].get("Status") == "playing",
+                              default="")
+        player = device_players.get(player_path, {})
+        status = str(player.get("Status") or ("playing" if streaming else "stopped"))
+        track = player.get("Track") or {}
+        sessions.append(Playback(
+            device, player_path, device if control.get("Connected") else "", status,
+            media_text(track.get("Title")), media_text(track.get("Artist")),
+            media_text(track.get("Album")), media_milliseconds(player.get("Position")),
+            media_milliseconds(track.get("Duration")) or None,
+        ))
+    return max(sessions, key=lambda session: (session.active, session.device == preferred, bool(session.player)),
+               default=None)
+
+
+class BlueZ:
     def __init__(self):
-        active = command(["xdotool", "getactivewindow"], timeout=1)
+        self.bus = None
+
+    def call(self, path, interface, method):
+        if self.bus is None:
+            import dbus
+            self.bus = dbus.SystemBus()
+        return self.bus.call_blocking(BLUEZ, path, interface, method, "", (), timeout=1)
+
+    def playback(self, preferred):
+        try:
+            objects = self.call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+            return True, bluez_playback(objects, preferred)
+        except Exception as error:
+            # BlueZ and python3-dbus are optional on installations without Bluetooth.
+            if isinstance(error, (ImportError, OSError)) or hasattr(error, "get_dbus_name"):
+                return False, None
+            raise
+
+    def action(self, session, action):
+        for path, interface in ((session.player, PLAYER), (session.controller, CONTROLLER)):
+            if not path:
+                continue
+            try:
+                self.call(path, interface, action)
+                return True
+            except Exception as error:
+                if isinstance(error, (ImportError, OSError)):
+                    return False
+                if not hasattr(error, "get_dbus_name"):
+                    raise
+                if error.get_dbus_name() not in (
+                    "org.bluez.Error.NotSupported", "org.freedesktop.DBus.Error.UnknownMethod",
+                    "org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownInterface",
+                ):
+                    return False
+        return False
+
+
+def media_theme():
+    accent, path = ACCENT, None
+    try:
+        import tv_wallpaper
+        candidate = tv_wallpaper.accent()
+        if isinstance(candidate, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", candidate):
+            accent = candidate
+        path = tv_wallpaper.background_path()
+    except (ImportError, AttributeError, OSError, ValueError):
+        pass
+    if path:
+        try:
+            from PIL import Image, ImageEnhance, ImageOps
+            with Image.open(path) as source:
+                source.draft("RGB", (384, 216))
+                artwork = ImageOps.fit(source.convert("RGB"), (80, 52))
+            return accent, ImageEnhance.Brightness(artwork).enhance(.83)
+        except (ImportError, OSError, ValueError):
+            pass
+    return accent, None
+
+
+def active_window():
+    result = command(["xdotool", "getactivewindow"], timeout=.12)
+    output = result.stdout.strip() if result and result.returncode == 0 else ""
+    return int(output) if output.isdecimal() else 0
+
+
+def launch(executable):
+    subprocess.Popen([executable], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def quick_controls_deck(parent, font_for):
+    from tv_surface import Deck
+
+    class QuickControlsDeck(Deck):
+        def __init__(self):
+            super().__init__(parent, "Quick Controls", compact=True)
+            self.text_slots = {}
+            self.seen_text = set()
+
+        def paint(self, event=None):
+            if not self.rows or min(self.winfo_width(), self.winfo_height()) < 100:
+                return
+            self.seen_text.clear()
+            super().paint(event)
+            for slot in self.text_slots.keys() - self.seen_text:
+                item, _ = self.text_slots.pop(slot)
+                self.delete(item)
+            self.tag_raise("overlay-text")
+
+        def delete(self, target):
+            super().delete("!overlay-text" if target == "all" else target)
+
+        def create_text(self, *args, **kwargs):
+            if "font" in kwargs:
+                kwargs["font"] = font_for(kwargs["font"])
+            # Keep unchanged text items across Deck repaints; painting the
+            # same labels again makes Tk recompute their Xft text layout.
+            slot = args + (kwargs.get("anchor"),)
+            self.seen_text.add(slot)
+            cached = self.text_slots.get(slot)
+            if cached is None:
+                item = super().create_text(*args, **kwargs, tags="overlay-text")
+            else:
+                item, previous = cached
+                changes = {name: value for name, value in kwargs.items() if previous.get(name) != value}
+                if changes:
+                    self.itemconfigure(item, **changes)
+            self.text_slots[slot] = item, kwargs
+            return item
+
+    return QuickControlsDeck()
+
+
+class AudioControls:
+    """Worker-owned PulseAudio and tone cache, shared by polling and adjustments."""
+    def __init__(self):
+        self.sink = None
+        self.channels = []
+        self.volume = self.bass = 0
+        self.muted = False
+
+    def refresh_volume(self):
+        import tv_audio
+        self.sink = tv_audio.volume_sink()
+        volume = command(["pactl", "get-sink-volume", self.sink])
+        mute = command(["pactl", "get-sink-mute", self.sink])
+        if volume and volume.returncode == 0:
+            self.channels = [int(value) for value in re.findall(r"/\s*(\d+)%", volume.stdout)]
+            self.volume = max(self.channels, default=0)
+        if mute and mute.returncode == 0:
+            self.muted = "yes" in mute.stdout.lower()
+
+    def read(self):
+        import tv_audio
+        self.refresh_volume()
+        self.bass = tv_audio.settings()["bass"]
+        return self.volume, self.muted, self.bass
+
+    def adjust(self, operation, step):
+        if operation in ("volume", "mute") and self.sink is None:
+            self.refresh_volume()
+        if operation == "volume":
+            value = max(0, min(100, self.volume + step))
+            channels = [round(value * level / self.volume) for level in self.channels] if self.volume else [value]
+            result = command(["pactl", "set-sink-volume", self.sink, *(f"{level}%" for level in channels)])
+            if result and result.returncode == 0:
+                self.volume, self.channels = value, channels
+        elif operation == "mute":
+            result = command(["pactl", "set-sink-mute", self.sink, "toggle"])
+            if result and result.returncode == 0:
+                self.muted = not self.muted
+        else:
+            import tv_audio
+            step = -self.bass if step is None else step
+            if tv_audio.adjust("bass", step):
+                self.bass = tv_audio.settings()["bass"]
+                result = True
+            else:
+                result = None
+        ok = result and (operation == "bass" or result.returncode == 0)
+        return (self.volume, self.muted, self.bass), bool(ok)
+
+
+class LightControls:
+    def __init__(self):
+        self.connected, self.mode, self.brightness = False, "unknown", 0
+
+    def state(self):
+        return self.connected, self.mode, self.brightness
+
+    def read(self):
+        response = nanoleaf_request({"cmd": "get_status"})
+        self.connected = bool(response.get("ok") and response.get("connected"))
+        config = response.get("config") or {}
+        self.mode = str(config.get("mode", "unknown"))
+        try:
+            self.brightness = int(float(config.get("max_brightness", 0)))
+        except (TypeError, ValueError, OverflowError):
+            self.brightness = 0
+        return self.state()
+
+    def adjust(self, step):
+        if not self.connected:
+            return self.state(), "Nanoleaf controller is not connected"
+        if step is None:
+            patch = {"mode": "mirror" if self.mode == "off" else "off"}
+        else:
+            patch = {"max_brightness": max(20, min(100, self.brightness + step))}
+        response = nanoleaf_request({"cmd": "update", "patch": patch})
+        if not response.get("ok"):
+            return self.state(), "Could not update lights"
+        self.mode = patch.get("mode", self.mode)
+        self.brightness = patch.get("max_brightness", self.brightness)
+        return self.state(), ""
+
+
+class MediaCard:
+    def __init__(self, parent, width, accent, artwork, dismiss):
+        self.frame = tk.Frame(parent, bg=BG_CANVAS, highlightthickness=1, highlightbackground=BORDER_SUB,
+                              takefocus=0)
+        self.frame.pack(fill="both", expand=True)
+        self.pad = 22
+        header = tk.Frame(self.frame, bg=BG_CANVAS)
+        header.pack(fill="x", padx=self.pad, pady=(16, 8))
+        tk.Label(header, text="BLUETOOTH  /  NOW PLAYING", bg=BG_CANVAS, fg=accent,
+                 font=("DejaVu Sans", 11, "bold")).pack(side="left")
+        if dismiss:
+            tk.Button(header, text="×", command=dismiss, bg=BG_CANVAS, fg=STONE, activebackground=BORDER_SUB,
+                      activeforeground=IVORY, relief="flat", bd=0, takefocus=0,
+                      font=("DejaVu Sans", 15)).pack(side="right", padx=(12, 0))
+        self.clock = tk.Label(header, bg=BG_CANVAS, fg=IVORY, font=("DejaVu Sans", 12, "bold"))
+        self.clock.pack(side="right")
+
+        details = tk.Frame(self.frame, bg=BG_CANVAS)
+        details.pack(fill="x", padx=self.pad)
+        self.artwork = None
+        if artwork is not None:
+            from PIL import ImageTk
+            self.artwork = ImageTk.PhotoImage(artwork, master=self.frame)
+            tk.Label(details, image=self.artwork, bg=BG_CANVAS, bd=0).pack(side="right", padx=(12, 0))
+        available = width - self.pad * 2 - (96 if self.artwork is not None else 0)
+        self.title = tk.Label(details, bg=BG_CANVAS, fg=IVORY, anchor="w", justify="left",
+                              font=("DejaVu Sans", 21, "bold"), wraplength=available)
+        self.title.pack(fill="x")
+        self.artist = tk.Label(details, bg=BG_CANVAS, fg=STONE, anchor="w",
+                               font=("DejaVu Sans", 14))
+        self.artist.pack(fill="x")
+        self.album = tk.Label(details, bg=BG_CANVAS, fg=STONE, anchor="w",
+                              font=("DejaVu Sans", 12))
+        self.album.pack(fill="x")
+        self.details_width = available
+
+        self.progress = tk.Canvas(self.frame, height=5, background=BORDER_SUB, highlightthickness=0, bd=0)
+        self.progress.pack(fill="x", padx=self.pad, pady=(13, 3))
+        self.bar = self.progress.create_rectangle(0, 0, 0, 5, fill=accent, width=0)
+        self.fraction = 0
+        self.progress.bind("<Configure>", self.paint_progress)
+        footer = tk.Frame(self.frame, bg=BG_CANVAS)
+        footer.pack(fill="x", padx=self.pad)
+        self.elapsed = tk.Label(footer, bg=BG_CANVAS, fg=STONE, font=("DejaVu Sans", 11))
+        self.elapsed.pack(side="left")
+        self.duration = tk.Label(footer, bg=BG_CANVAS, fg=STONE, font=("DejaVu Sans", 11))
+        self.duration.pack(side="right")
+        self.state = tk.Label(footer, bg=BG_CANVAS, fg=accent, font=("DejaVu Sans", 11))
+        self.state.pack()
+
+    def paint_progress(self, _event=None):
+        self.progress.coords(self.bar, 0, 0, self.progress.winfo_width() * self.fraction, 5)
+
+    @staticmethod
+    def set_text(widget, text):
+        if widget.cget("text") != text:
+            widget.configure(text=text)
+
+    def fit(self, widget, text):
+        from tkinter.font import Font
+        font = Font(root=self.frame, font=widget.cget("font"))
+        if font.measure(text) <= self.details_width:
+            return text
+        left, right = 0, len(text)
+        while right - left > 1:
+            middle = (left + right) // 2
+            if font.measure(text[:middle] + "…") <= self.details_width:
+                left = middle
+            else:
+                right = middle
+        return text[:left].rstrip() + "…"
+
+    def update_playback(self, session, elapsed):
+        self.set_text(self.clock, time.strftime("%H:%M"))
+        duration = session.duration if session else None
+        self.set_text(self.elapsed, media_time(elapsed))
+        self.set_text(self.duration, media_time(duration))
+        fraction = min(1, elapsed / duration) if elapsed is not None and duration else 0
+        if fraction != self.fraction:
+            self.fraction = fraction
+            self.paint_progress()
+        details = (
+            (session.title or "Bluetooth audio", session.artist or "Unknown artist", session.album or "Unknown album",
+             session.status.replace("-", " ").capitalize())
+            if session else ("Bluetooth audio", "Waiting for a connected player", "", "Idle")
+        )
+        if details != getattr(self, "details", None):
+            self.details = details
+            for widget, text in zip((self.title, self.artist, self.album), details):
+                self.set_text(widget, self.fit(widget, text))
+            self.set_text(self.state, details[3])
+
+
+class ControlOverlay(tk.Tk):
+    def __init__(self, show=True):
         super().__init__()
         self.withdraw()
         self.title(TITLE)
@@ -204,31 +614,50 @@ class ControlOverlay(tk.Tk):
         self.bind("<Alt-F4>", lambda _event: self.close())
         self.bind("<Tab>", self.navigate_tab)
         self.bind("<ISO_Left_Tab>", self.navigate_tab)
-        self.bind_all("<KeyPress>", self.on_key)
+        self.bind("<KeyPress>", self.on_key)
         self.protocol("WM_DELETE_WINDOW", self.close)
 
-        try:
-            self.target_window = int(active.stdout.strip()) if active and active.returncode == 0 else 0
-        except ValueError:
-            self.target_window = 0
-        self.app_kind, _app_pid = read_app_state()
+        self.target_window = 0
+        self.app_kind = ""
+        self.opening = False
+        self.visible = False
+        self.generation = 0
+        self.media_mode = False
         self.keyboard_mode = False
         self.symbol_mode = False
         self.shift_mode = False
         self.focus_row = 0
         self.focus_col = 0
         self.button_rows = []
+        self.highlighted = None
 
-        self.volume = 0
+        self.volume = self.bass = None
         self.muted = False
         self.led_mode = "unknown"
         self.led_brightness = 0
         self.led_connected = False
-        import tv_audio
-        self.audio = tv_audio
         self.control_index = 0
         self.closing = False
-        self.cpu_snapshot = read_cpu_counters()
+        self.cpu_snapshot = None
+        self.audio = AudioControls()
+        self.lights = LightControls()
+        self.bluez = BlueZ()
+        self.playback = None
+        self.position_sample = (None, time.monotonic())
+        self.toast = None
+        self.toast_timer = None
+        self.device_active = ""
+        self.media_notice = ""
+        self.media_command_pending = False
+        self.accent, self.wallpaper = ACCENT, None
+        self.jobs = {}
+        self.results = queue.SimpleQueue()
+        self.completions = {}
+        self.pending_jobs = 0
+        self.result_timer = None
+        self.render_timer = None
+        self.refreshing_controls = False
+        self.refreshing_media = False
 
         self.screen_width = self.winfo_screenwidth()
         self.screen_height = self.winfo_screenheight()
@@ -242,28 +671,89 @@ class ControlOverlay(tk.Tk):
         self.stats = format_resource_stats(None, None, None)
         self.content = tk.Frame(self.panel, bg=BG_CANVAS)
         self.footer = tk.Label(self.panel, font=("DejaVu Sans", 13), fg=STONE, bg=BG_CANVAS, anchor="w")
+        self.deck = None
+        self.keyboard = tk.Frame(self.content, bg=BG_CANVAS)
+        self.keyboard_widgets = []
+        self.keyboard_frames = []
+        self.media_card = None
+        self.fonts = {}
 
-        self.refresh_status()
+        self.refresh_controls()
+        self.poll_status()
+        self.poll_media()
+        self.submit("theme", media_theme, self.apply_theme)
+        self.after(500, self.tick)
+        self.after(200, self.prewarm_keyboard)
+        if show:
+            self.open()
+
+    def submit(self, lane, work, done=None):
+        if lane not in self.jobs:
+            self.jobs[lane] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"tv-{lane}")
+        future = self.jobs[lane].submit(work)
+        self.completions[future] = done
+        results = self.results
+        future.add_done_callback(results.put)
+        self.pending_jobs += 1
+        if self.result_timer is None:
+            self.result_timer = self.after(12, self.finish_jobs)
+
+    def finish_jobs(self):
+        self.result_timer = None
+        while True:
+            try:
+                future = self.results.get_nowait()
+            except queue.Empty:
+                break
+            self.pending_jobs -= 1
+            done = self.completions.pop(future)
+            try:
+                value = future.result()
+            except Exception:
+                log_event(traceback.format_exc())
+                value = None
+            if done:
+                done(value)
+        if self.pending_jobs and self.result_timer is None:
+            self.result_timer = self.after(12 if self.visible or self.opening else 48, self.finish_jobs)
+
+    def toggle(self):
+        if self.visible or self.opening:
+            self.close()
+        else:
+            self.open(media=self.toast is not None)
+
+    def open(self, media=False):
+        self.dismiss_toast()
+        self.generation += 1
+        generation = self.generation
+        self.opening = True
+        self.target_window = 0
+        self.app_kind = ""
+        self.control_index = 0
         self.show_controls()
-        self.deiconify()
-        self.after(120, self.raise_overlay)
-        self.after(4000, self.poll_status)
-        self.after(1000, self.poll_resource_stats)
-        try:
-            PID_FILE.write_text(str(os.getpid()))
-        except OSError:
-            pass
+        if media:
+            self.show_media()
+        self.refresh_controls()
+
+        def display(target):
+            if generation != self.generation or not self.opening:
+                return
+            self.target_window, self.app_kind = target or (0, "")
+            self.opening = False
+            self.visible = True
+            self.raise_overlay()
+
+        self.submit("window", lambda: (active_window(), read_app_state()[0]), display)
+        # Map promptly even if a wedged window manager or an older action
+        # holds up X11 discovery. Never capture the overlay as its own target.
+        self.after(150, lambda: display(None))
 
     def raise_overlay(self):
-        if self.closing:
+        if not self.visible:
             return
         self.deiconify()
         self.lift()
-        window = command(["xdotool", "search", "--onlyvisible", "--name", f"^{TITLE}$"], timeout=1)
-        if window and window.returncode == 0 and window.stdout.strip():
-            window_id = window.stdout.splitlines()[-1].strip()
-            if window_id.isdecimal():
-                command(["wmctrl", "-ia", hex(int(window_id))], timeout=1)
         self.focus_force()
         self.focus_selected()
 
@@ -273,20 +763,13 @@ class ControlOverlay(tk.Tk):
         self.focus_row = max(0, min(self.focus_row, len(self.button_rows) - 1))
         row = self.button_rows[self.focus_row]
         self.focus_col = max(0, min(self.focus_col, len(row) - 1))
-        for r, buttons in enumerate(self.button_rows):
-            for c, button in enumerate(buttons):
-                focused = r == self.focus_row and c == self.focus_col
-                button.configure(
-                    bg=FOCUS if focused else "#172A43",
-                    fg=BG_CANVAS if focused else IVORY,
-                    highlightbackground=FOCUS if focused else BORDER_SUB,
-                    highlightcolor=FOCUS if focused else BORDER_SUB,
-                    relief="solid" if focused else "flat",
-                )
-        try:
-            row[self.focus_col].focus_set()
-        except tk.TclError:
-            pass
+        selected = row[self.focus_col]
+        if selected is not self.highlighted:
+            if self.highlighted is not None:
+                self.highlighted.configure(bg="#172A43", fg=IVORY, highlightbackground=BORDER_SUB, relief="flat")
+            selected.configure(bg=FOCUS, fg=BG_CANVAS, highlightbackground=FOCUS, relief="solid")
+            self.highlighted = selected
+        selected.focus_set()
 
     def set_button_rows(self, rows):
         self.button_rows = rows
@@ -300,7 +783,7 @@ class ControlOverlay(tk.Tk):
             parent,
             text=label,
             command=action,
-            font=("DejaVu Sans", font_size, "bold"),
+            font=self.font_for(("DejaVu Sans", font_size, "bold")),
             bg="#172A43",
             fg=IVORY,
             activebackground=FOCUS,
@@ -314,25 +797,20 @@ class ControlOverlay(tk.Tk):
             takefocus=0,
         )
         button.bind("<Button-1>", lambda _event, r=row, c=col: self.set_focus(r, c))
-        button.bind("<Return>", lambda _event, widget=button: self.activate_button(widget))
-        button.bind("<KP_Enter>", lambda _event, widget=button: self.activate_button(widget))
-        for direction in ("Up", "Down", "Left", "Right"):
-            button.bind(f"<{direction}>", lambda _event, value=direction: self.navigate_event(value))
-        button.bind("<Tab>", self.navigate_tab)
-        button.bind("<ISO_Left_Tab>", self.navigate_tab)
+        # Handle remote keys before Tk's Button bindings (notably Space).
+        button.bindtags((str(self), str(button), "Button", "all"))
         return button
 
-    def activate_button(self, button):
-        button.invoke()
-        return "break"
-
-    def navigate_event(self, direction):
-        self.move_focus(direction)
-        return "break"
+    def font_for(self, spec):
+        if spec not in self.fonts:
+            from tkinter.font import Font
+            family, size, weight = spec
+            self.fonts[spec] = Font(root=self, family=family, size=size, weight=weight)
+        return self.fonts[spec]
 
     def navigate_tab(self, event):
         step = -1 if event.state & 1 or event.keysym == "ISO_Left_Tab" else 1
-        if self.keyboard_mode:
+        if self.keyboard_mode or self.media_mode:
             keys = [(row, col) for row, buttons in enumerate(self.button_rows) for col in range(len(buttons))]
             self.set_focus(*keys[(keys.index((self.focus_row, self.focus_col)) + step) % len(keys)])
         else:
@@ -344,9 +822,16 @@ class ControlOverlay(tk.Tk):
         self.focus_selected()
 
     def clear_content(self):
-        for child in self.content.winfo_children():
-            child.destroy()
+        if self.deck is not None:
+            self.deck.pack_forget()
+        self.keyboard.pack_forget()
+        if self.media_card is not None:
+            self.media_card.frame.destroy()
+            self.media_card = None
+        if self.highlighted is not None and self.highlighted.winfo_exists():
+            self.highlighted.configure(bg="#172A43", fg=IVORY, highlightbackground=BORDER_SUB, relief="flat")
         self.button_rows = []
+        self.highlighted = None
 
     def resize_panel(self, height):
         margin = round(self.screen_width * .035)
@@ -358,8 +843,8 @@ class ControlOverlay(tk.Tk):
         self.update_control_labels()
 
     def show_controls(self):
-        from tv_surface import Deck
         self.keyboard_mode = False
+        self.media_mode = False
         self.clear_content()
         self.content.pack_forget()
         self.footer.pack_forget()
@@ -370,28 +855,174 @@ class ControlOverlay(tk.Tk):
         w = min(560, round(self.screen_height*.54))
         h = round(self.screen_height*.89)
         self.geometry(f"{w}x{h}+{self.screen_width-w-int(self.screen_width*.035)}+{(self.screen_height-h)//2}")
-        self.deck = Deck(self.content, "Quick Controls", compact=True)
+        if self.deck is None:
+            self.deck = quick_controls_deck(self.content, self.font_for)
+        else:
+            self.deck.pack(fill="both", expand=True)
+        if self.visible:
+            self.focus_set()
         self.actions = [
-            (lambda d: self.change_volume(d*5), self.toggle_mute),
-            (self.change_bass, lambda: self.change_bass(-self.audio.settings()["bass"])),
-            (lambda d: self.change_led_brightness(d*5), self.toggle_leds),
+            (lambda d: self.change_audio("volume", d*5), lambda: self.change_audio("mute")),
+            (lambda d: self.change_audio("bass", d), lambda: self.change_audio("bass")),
+            (lambda d: self.change_lights(d*5), self.change_lights),
             (lambda d: self.zoom("ctrl+plus" if d>0 else "ctrl+minus"), lambda: self.zoom("ctrl+0")),
             (None, self.show_keyboard), (None, self.open_audio_settings),
-            (None, self.hide_app), (None, self.restart_app), (None, self.close)]
+            (None, self.hide_app), (None, self.restart_app), (None, self.show_media), (None, self.close)]
         self.update_control_labels()
 
     def open_audio_settings(self):
         self.close(restore_app=False)
-        try:
-            subprocess.Popen(
-                ["/usr/local/bin/tv-av-settings"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except OSError as error:
-            log_event(f"failed to open audio settings: {error}")
+        self.submit("launch", lambda: launch("/usr/local/bin/tv-av-settings"))
+
+    def apply_theme(self, theme):
+        if theme:
+            self.accent, self.wallpaper = theme
+
+    def show_toast(self):
+        self.dismiss_toast()
+        self.toast = tk.Toplevel(self, takefocus=0)
+        self.toast.withdraw()
+        self.toast.overrideredirect(True)
+        self.toast.attributes("-topmost", True)
+        width = min(520, round(self.screen_width * .45))
+        card = self.make_media_card(self.toast, width, self.dismiss_toast)
+        tk.Label(card.frame, text="Green  •  Open playback controls", bg=BG_CANVAS, fg=STONE,
+                 font=("DejaVu Sans", 11), anchor="w").pack(fill="x", padx=card.pad, pady=(7, 12))
+        margin = round(self.screen_width * .035)
+        self.toast.update_idletasks()
+        height = card.frame.winfo_reqheight()
+        self.toast.geometry(f"{width}x{height}+{self.screen_width-width-margin}+{self.screen_height-height-margin}")
+        self.toast_card = card
+        self.toast.deiconify()
+        self.toast_timer = self.after(8500, self.dismiss_toast)
+
+    def dismiss_toast(self):
+        if self.toast_timer is not None:
+            self.after_cancel(self.toast_timer)
+            self.toast_timer = None
+        if self.toast is not None:
+            self.toast.destroy()
+            self.toast = None
+
+    def make_media_card(self, parent, width, dismiss=None):
+        card = MediaCard(parent, width, self.accent, self.wallpaper, dismiss)
+        card.update_playback(self.playback, self.elapsed())
+        return card
+
+    def show_media(self):
+        self.dismiss_toast()
+        self.clear_content()
+        self.keyboard_mode, self.media_mode = False, True
+        self.media_notice = ""
+        self.status.pack_forget()
+        self.footer.pack_forget()
+        self.page_title.pack_forget()
+        self.content.pack_forget()
+        self.content.pack(fill="both", expand=True)
+        width = min(680, round(self.screen_width * .68))
+        height = 290
+        margin = round(self.screen_width * .035)
+        self.geometry(f"{width}x{height}+{self.screen_width-width-margin}+{self.screen_height-height-margin}")
+        self.media_card = card = self.make_media_card(self.content, width)
+        actions = tk.Frame(card.frame, bg=BG_CANVAS)
+        actions.pack(fill="x", padx=card.pad, pady=(10, 5))
+        buttons = []
+        for col, (text, action) in enumerate((
+            ("Previous", lambda: self.media_action("Previous")),
+            ("Play", lambda: self.media_action("Pause" if self.playback and self.playback.active else "Play")),
+            ("Next", lambda: self.media_action("Next")),
+            ("Controls", self.show_controls),
+        )):
+            actions.grid_columnconfigure(col, weight=1, uniform="media")
+            button = self.make_button(actions, text, action, 0, col, font_size=13)
+            button.grid(row=0, column=col, sticky="ew", padx=3, ipady=4)
+            buttons.append(button)
+        self.media_hint = tk.Label(card.frame, bg=BG_CANVAS, fg=STONE, font=("DejaVu Sans", 11), anchor="w")
+        self.media_hint.pack(fill="x", padx=card.pad, pady=(4, 8))
+        self.focus_row, self.focus_col = 0, 1
+        self.set_button_rows([buttons])
+        self.update_media_view()
+        self.refresh_media()
+
+    def elapsed(self):
+        position, observed = self.position_sample
+        if position is None or not self.playback:
+            return None
+        if self.playback.active:
+            position += round((time.monotonic() - observed) * 1000)
+        return min(position, self.playback.duration) if self.playback.duration else position
+
+    def update_media_view(self):
+        elapsed = self.elapsed()
+        if self.toast is not None:
+            self.toast_card.update_playback(self.playback, elapsed)
+        if self.media_mode and (self.visible or self.opening):
+            self.media_card.update_playback(self.playback, elapsed)
+            active = self.playback and self.playback.active
+            MediaCard.set_text(self.button_rows[0][1], "Pause" if active else "Play")
+            MediaCard.set_text(self.media_hint, self.media_notice or "← →  Navigate    •    OK  Select    •    Back / Green  Close")
+
+    def refresh_media(self):
+        if not self.refreshing_media:
+            self.refreshing_media = True
+            preferred = self.playback.device if self.playback else ""
+            bluez = self.bluez
+            self.submit("bluez", lambda: bluez.playback(preferred), self.receive_playback)
+
+    def poll_media(self):
+        self.refresh_media()
+        self.after(1000 if self.playback or self.media_mode else 2000, self.poll_media)
+
+    def receive_playback(self, result):
+        self.refreshing_media = False
+        if result is None:
+            return
+        available, session = result
+        # A transient timeout shouldn't re-announce the same playback on the next poll.
+        if not available:
+            self.media_failures = getattr(self, "media_failures", 0) + 1
+            if self.media_failures < 3:
+                return
+        else:
+            self.media_failures = 0
+        previous = self.playback
+        self.playback = session
+        if (previous != session or self.position_sample[0] is None):
+            self.position_sample = (session.position if session else None, time.monotonic())
+        device_active = session.device if session and session.active else ""
+        if not device_active:
+            self.dismiss_toast()
+        elif device_active != self.device_active and not (self.visible or self.opening):
+            self.show_toast()
+            self.submit("theme", media_theme, self.apply_theme)
+        self.device_active = device_active
+        self.update_media_view()
+        self.update_control_labels()
+
+    def media_action(self, action):
+        session = self.playback
+        if not session or not (session.player or session.controller):
+            self.media_notice = "Playback controls unavailable · use the connected device"
+            self.update_media_view()
+            return
+        if self.media_command_pending:
+            return
+        self.media_command_pending = True
+
+        def finish(ok):
+            self.media_command_pending = False
+            self.media_notice = "" if ok else "The connected device did not accept the command"
+            self.update_media_view()
+            self.refresh_media()
+
+        bluez = self.bluez
+        self.submit("bluez", lambda: bluez.action(session, action), finish)
+
+    def tick(self):
+        self.update_media_view()
+        if self.visible and getattr(self, "control_clock", None) != time.strftime("%H:%M"):
+            self.update_control_labels()
+        self.after(500, self.tick)
 
     def keyboard_rows(self):
         if self.symbol_mode:
@@ -413,45 +1044,72 @@ class ControlOverlay(tk.Tk):
         return rows
 
     def show_keyboard(self, reset_layout=True):
-        self.resize_panel(round(self.screen_height * .63))
+        if not self.keyboard_mode:
+            self.clear_content()
+            self.resize_panel(round(self.screen_height * .63))
+            self.content.pack_forget()
+            self.page_title.pack(fill="x", padx=24, pady=(18, 12))
+            self.footer.pack(side="bottom", fill="x", padx=24, pady=(0, 14))
+            self.status.pack(side="bottom", fill="x", padx=24, pady=(4, 9))
+            self.content.pack(fill="both", expand=True, padx=20)
+            self.keyboard.pack(fill="both", expand=True)
+            self.footer.configure(text="GREEN  Close overlay     •     BACK  Return to controls     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Type")
         self.keyboard_mode = True
-        self.content.pack_forget()
-        self.page_title.pack(fill="x", padx=24, pady=(18, 12))
-        self.footer.pack(side="bottom", fill="x", padx=24, pady=(0, 14))
-        self.status.pack(side="bottom", fill="x", padx=24, pady=(4, 9))
-        self.content.pack(fill="both", expand=True, padx=20)
-        self.footer.configure(text="GREEN  Close overlay     •     BACK  Return to controls     •     ◀ ▶ ▲ ▼  Navigate     •     OK  Type")
+        self.media_mode = False
         if reset_layout:
             self.symbol_mode = False
             self.shift_mode = False
-        self.clear_content()
+            self.focus_row, self.focus_col = 0, 0
+        while len(self.keyboard_widgets) < len(self.KEYBOARD_SIZES):
+            self.prepare_keyboard_row()
+        self.key_values = self.keyboard_rows()
         rows = []
-        self.content.grid_columnconfigure(0, weight=1)
-        for row_idx, entries in enumerate(self.keyboard_rows()):
-            row_frame = tk.Frame(self.content, bg=BG_CANVAS)
-            self.content.grid_rowconfigure(row_idx, weight=1, uniform="keyboard")
-            row_frame.grid(row=row_idx, column=0, sticky="nsew")
-            row_frame.grid_propagate(False)
-            row_frame.grid_rowconfigure(0, weight=1)
-            row_buttons = []
-            for col_idx, (label, value) in enumerate(entries):
-                row_frame.grid_columnconfigure(col_idx, weight=1, uniform=f"keyboard-{row_idx}")
-                button = self.make_button(
-                    row_frame,
-                    label,
-                    lambda item=value: self.press_keyboard_key(item),
-                    row_idx,
-                    col_idx,
-                    font_size=(18 if len(label) < 8 else 14) if self.screen_height >= 900
-                    else (15 if len(label) < 8 else 12),
-                )
-                button.grid(row=0, column=col_idx, sticky="nsew", padx=4, pady=5)
-                row_buttons.append(button)
-            rows.append(row_buttons)
-        self.focus_row, self.focus_col = 0, 0
+        for entries, row_frame, buttons in zip(self.key_values, self.keyboard_frames, self.keyboard_widgets):
+            previous_size = sum(bool(button.winfo_manager()) for button in buttons)
+            for col, (label, _) in enumerate(entries):
+                button = buttons[col]
+                if button.cget("text") != label:
+                    button.configure(text=label)
+                if col >= previous_size:
+                    row_frame.grid_columnconfigure(col, weight=1, uniform="keyboard")
+                    button.grid(row=0, column=col, sticky="nsew", padx=4, pady=5)
+            for col in range(len(entries), previous_size):
+                buttons[col].grid_remove()
+                row_frame.grid_columnconfigure(col, weight=0, uniform="")
+            rows.append(buttons[:len(entries)])
         self.set_button_rows(rows)
         if reset_layout:
             self.set_status("Keys go to the text field that was active in the app")
+
+    KEYBOARD_SIZES = (10, 10, 9, 10, 8, 4)
+
+    def prewarm_keyboard(self):
+        if len(self.keyboard_widgets) < len(self.KEYBOARD_SIZES):
+            self.prepare_keyboard_row()
+            self.after(20, self.prewarm_keyboard)
+
+    def prepare_keyboard_row(self):
+        row_idx = len(self.keyboard_widgets)
+        self.keyboard.grid_columnconfigure(0, weight=1)
+        row_frame = tk.Frame(self.keyboard, bg=BG_CANVAS)
+        self.keyboard_frames.append(row_frame)
+        self.keyboard.grid_rowconfigure(row_idx, weight=1, uniform="keyboard")
+        row_frame.grid(row=row_idx, column=0, sticky="nsew")
+        row_frame.grid_propagate(False)
+        row_frame.grid_rowconfigure(0, weight=1)
+        row_buttons = []
+        for col_idx in range(self.KEYBOARD_SIZES[row_idx]):
+            small = (row_idx, col_idx) in ((4, 7), (5, 3))
+            button = self.make_button(
+                row_frame,
+                "",
+                lambda row=row_idx, col=col_idx: self.press_keyboard_key(self.key_values[row][col][1]),
+                row_idx,
+                col_idx,
+                font_size=(14 if small else 18) if self.screen_height >= 900 else (12 if small else 15),
+            )
+            row_buttons.append(button)
+        self.keyboard_widgets.append(row_buttons)
 
     def press_keyboard_key(self, value):
         if value == "shift":
@@ -499,7 +1157,7 @@ class ControlOverlay(tk.Tk):
         if key in ("Tab", "ISO_Left_Tab"):
             return self.navigate_tab(event)
         if key in ("Return", "KP_Enter"):
-            if not self.keyboard_mode:
+            if not (self.keyboard_mode or self.media_mode):
                 self.actions[self.control_index][1]()
             elif self.button_rows:
                 try:
@@ -507,6 +1165,12 @@ class ControlOverlay(tk.Tk):
                 except (IndexError, tk.TclError):
                     pass
             return "break"
+        if self.media_mode:
+            media_keys = {"space": "Pause" if self.playback and self.playback.active else "Play",
+                          "Prior": "Previous", "Next": "Next"}
+            if key in media_keys:
+                self.media_action(media_keys[key])
+                return "break"
         if self.keyboard_mode:
             if key in ("BackSpace", "Delete"):
                 self.send_key_to_app(key)
@@ -519,7 +1183,7 @@ class ControlOverlay(tk.Tk):
                 return "break"
 
     def move_focus(self, direction):
-        if not self.keyboard_mode:
+        if not (self.keyboard_mode or self.media_mode):
             if direction in ("Up", "Down"):
                 self.control_index = (self.control_index + (1 if direction == "Down" else -1)) % len(self.actions)
                 self.message.set("")
@@ -530,6 +1194,10 @@ class ControlOverlay(tk.Tk):
             self.update_control_labels()
             return
         if not self.button_rows:
+            return
+        if self.media_mode:
+            self.set_focus(0, (self.focus_col + (1 if direction in ("Right", "Down") else -1))
+                           % len(self.button_rows[0]))
             return
         row = self.focus_row
         col = self.focus_col
@@ -562,112 +1230,122 @@ class ControlOverlay(tk.Tk):
             ",": "comma",
         }
         xkey = keysyms.get(key, key)
-        active = command(["xdotool", "windowactivate", "--sync", str(self.target_window)], timeout=1)
-        if not active or active.returncode != 0:
-            self.set_status("Could not focus the app window")
+        target, generation = self.target_window, self.generation
+
+        def send():
+            active = command(["xdotool", "windowactivate", "--sync", str(target)], timeout=1)
+            if not active or active.returncode != 0:
+                return "Could not focus the app window"
+            result = command(["xdotool", "key", "--clearmodifiers", xkey], timeout=1)
+            return "" if result and result.returncode == 0 else f"Could not send key: {key}"
+
+        def finish(error):
+            if generation == self.generation and self.visible:
+                if error:
+                    self.set_status(error)
+                self.raise_overlay()
+
+        self.submit("window", send, finish)
+
+    def apply_audio(self, state):
+        if state is not None:
+            self.volume, self.muted, self.bass = state
+            self.update_control_labels()
+
+    def apply_lights(self, state):
+        if state is not None:
+            self.led_connected, self.led_mode, self.led_brightness = state
+            self.update_control_labels()
+
+    def refresh_controls(self):
+        if self.refreshing_controls:
             return
-        result = command(["xdotool", "key", "--clearmodifiers", xkey], timeout=1)
-        if result is None or result.returncode != 0:
-            self.set_status(f"Could not send key: {key}")
-        self.raise_overlay()
+        self.refreshing_controls = True
+        pending = 3
 
-    def refresh_volume(self):
-        self.sink = self.audio.volume_sink()
-        volume = command(["pactl", "get-sink-volume", self.sink])
-        mute = command(["pactl", "get-sink-mute", self.sink])
-        self.channel_volumes = []
-        if volume and volume.returncode == 0:
-            self.channel_volumes = [int(value) for value in re.findall(r"/\s*(\d+)%", volume.stdout)]
-            self.volume = max(self.channel_volumes, default=0)
-        if mute and mute.returncode == 0:
-            self.muted = "yes" in mute.stdout.lower()
+        def finish(callback, result):
+            nonlocal pending
+            callback(result)
+            pending -= 1
+            if not pending:
+                self.refreshing_controls = False
 
-    def refresh_status(self):
-        self.refresh_volume()
-        leds = nanoleaf_request({"cmd": "get_status"})
-        if leds.get("ok"):
-            config = leds.get("config", {})
-            self.led_connected = bool(leds.get("connected"))
-            self.led_mode = str(config.get("mode", "unknown"))
-            self.led_brightness = int(float(config.get("max_brightness", 0)))
-        else:
-            self.led_connected = False
+        previous = self.cpu_snapshot
+
+        def stats():
+            current = read_cpu_counters()
+            return current, format_resource_stats(calculate_cpu_percent(previous, current),
+                                                  read_memory_usage(), read_soc_temperature())
+
+        def apply_stats(result):
+            if result is not None:
+                self.cpu_snapshot, self.stats = result
+                self.update_control_labels()
+
+        self.submit("audio", self.audio.read, lambda state: finish(self.apply_audio, state))
+        self.submit("lights", self.lights.read, lambda state: finish(self.apply_lights, state))
+        self.submit("stats", stats, lambda state: finish(apply_stats, state))
 
     def poll_status(self):
-        if self.closing:
-            return
-        self.refresh_status()
-        if not self.keyboard_mode:
-            self.update_control_labels()
+        if self.visible:
+            self.refresh_controls()
         self.after(4000, self.poll_status)
 
-    def poll_resource_stats(self):
-        if self.closing:
-            return
-        current_cpu = read_cpu_counters()
-        cpu_percent = calculate_cpu_percent(self.cpu_snapshot, current_cpu)
-        self.cpu_snapshot = current_cpu
-        self.stats = format_resource_stats(cpu_percent, read_memory_usage(), read_soc_temperature())
-        self.update_control_labels()
-        self.after(10000, self.poll_resource_stats)
-
     def update_control_labels(self):
-        if self.keyboard_mode or self.closing:
+        if (self.keyboard_mode or self.media_mode or self.closing
+                or not (self.visible or self.opening) or self.render_timer is not None):
             return
-        bass = self.audio.settings()["bass"]
+        self.render_timer = self.after_idle(self.render_controls)
+
+    def render_controls(self):
+        self.render_timer = None
+        if self.keyboard_mode or self.media_mode or not (self.visible or self.opening):
+            return
+        volume = "—" if self.volume is None else f"{self.volume}%"
+        bass = "—" if self.bass is None else f"{self.bass:+d} dB"
         rows = [
-            ("Volume", "Muted" if self.muted else f"{self.volume}%", self.volume/100),
-            ("Bass", f"{bass:+d} dB", (bass+12)/18),
+            ("Volume", "Muted" if self.muted else volume, None if self.volume is None else self.volume/100),
+            ("Bass", bass, None if self.bass is None else (self.bass+12)/18),
             ("Lights", f"{self.led_brightness}%" if self.led_mode != "off" else "Off", self.led_brightness/100)
             if self.led_connected else ("Lights", "Offline"),
             ("Zoom", "−    /    +"), ("Keyboard", "›"), ("Sound settings", "›"),
-            ("Hide app", "›"), ("Restart app", "›"), ("Done", "")]
+            ("Hide app", "›"), ("Restart app", "›"),
+            ("Bluetooth", "Playing" if self.playback and self.playback.active else "›"), ("Done", "")]
         hints = ["OK   Mute", "OK   Reset", "OK   Toggle", "OK   Reset"]
         hint = "← →  Adjust      •      " + hints[self.control_index] if self.control_index < 4 else "OK   Select"
-        self.deck.show(rows, self.control_index, time.strftime("%H:%M"), self.stats, hint, self.message.get())
+        self.control_clock = time.strftime("%H:%M")
+        view = (rows, self.control_index, self.control_clock, self.stats, hint, self.message.get())
+        if view != getattr(self.deck, "last_view", None):
+            self.deck.last_view = view
+            self.deck.show(*view)
 
-    def change_volume(self, step):
-        new_value = max(0, min(100, self.volume + step))
-        levels = [round(new_value * value / self.volume) for value in self.channel_volumes] if self.volume else [new_value]
-        command(["pactl", "set-sink-volume", self.sink, *(f"{value}%" for value in levels)])
-        self.refresh_volume()
-        self.update_control_labels()
+    def change_audio(self, operation, step=None):
+        generation = self.generation
 
-    def toggle_mute(self):
-        command(["pactl", "set-sink-mute", self.sink, "toggle"])
-        self.refresh_volume()
-        self.update_control_labels()
+        def finish(result):
+            if result is not None:
+                state, ok = result
+                self.apply_audio(state)
+            else:
+                ok = False
+            if generation == self.generation and self.visible and not (self.keyboard_mode or self.media_mode):
+                error = "Sound filter offline · restart TV session" if operation == "bass" else "Sound control unavailable"
+                self.set_status("" if ok else error)
 
-    def change_led_brightness(self, step):
-        if not self.led_connected:
-            self.set_status("Nanoleaf controller is not connected")
-            return
-        value = max(20, min(100, self.led_brightness + step))
-        response = nanoleaf_request({"cmd": "update", "patch": {"max_brightness": value}})
-        if response.get("ok"):
-            self.refresh_status()
-            self.update_control_labels()
-        else:
-            self.set_status("Could not update LED brightness")
+        audio = self.audio
+        self.submit("audio", lambda: audio.adjust(operation, step), finish)
 
-    def toggle_leds(self):
-        if not self.led_connected:
-            self.set_status("Nanoleaf controller is not connected")
-            return
-        next_mode = "mirror" if self.led_mode == "off" else "off"
-        response = nanoleaf_request({"cmd": "update", "patch": {"mode": next_mode}})
-        if response.get("ok"):
-            self.refresh_status()
-            self.update_control_labels()
-        else:
-            self.set_status("Could not update LED mode")
+    def change_lights(self, step=None):
+        generation = self.generation
 
-    def change_bass(self, step):
-        if not self.audio.adjust("bass", step):
-            self.set_status("Sound filter offline · restart TV session")
-        else:
-            self.message.set("")
-        self.update_control_labels()
+        def finish(result):
+            state, message = result or (None, "Could not update lights")
+            self.apply_lights(state)
+            if generation == self.generation and self.visible and not (self.keyboard_mode or self.media_mode):
+                self.set_status(message)
+
+        lights = self.lights
+        self.submit("lights", lambda: lights.adjust(step), finish)
 
     def zoom(self, key):
         self.send_key_to_app(key)
@@ -676,85 +1354,171 @@ class ControlOverlay(tk.Tk):
         if not self.app_kind:
             self.close()
             return
-        if self.target_window:
-            result = command(["xdotool", "windowminimize", str(self.target_window)])
-            if result is None or result.returncode != 0:
+        target, generation = self.target_window, self.generation
+
+        def hide():
+            if target:
+                result = command(["xdotool", "windowminimize", str(target)])
+                if result is None or result.returncode != 0:
+                    return False
+            return True
+
+        def finish(ok):
+            if generation != self.generation:
+                return
+            if not ok:
                 self.set_status("Could not hide the app window")
                 return
-        self.close(restore_app=False)
-        result = command(["wmctrl", "-l"])
-        if result:
-            for line in result.stdout.splitlines():
-                if "flex" in line.lower():
-                    window_id = line.split()[0]
-                    command(["wmctrl", "-ia", window_id])
-                    break
+            self.close(restore_app=False)
+            self.submit("window", activate_flex)
+
+        self.submit("window", hide, finish)
 
     def restart_app(self):
-        kind, pid = read_app_state()
-        if kind not in ("fladder", "youtube", "limusic", "vlc") or pid <= 0 or not self.target_window:
+        if not self.target_window:
             self.set_status("No tracked media app to restart")
             return
-        command(["wmctrl", "-ic", hex(self.target_window)])
+        if getattr(self, "restarting", False):
+            return
+        self.restarting = True
+        target, generation = self.target_window, self.generation
         self.set_status("Closing app cleanly before restart…")
-        self.restart_deadline = time.monotonic() + 10
-        self.wait_for_app_exit(kind, pid, kind)
 
-    def wait_for_app_exit(self, old_kind, old_pid, launch_kind):
-        current_kind, current_pid = read_app_state()
+        def begin():
+            kind, pid = read_app_state()
+            if kind not in ("fladder", "youtube", "limusic", "vlc") or pid <= 0:
+                return None
+            result = command(["wmctrl", "-ic", hex(target)])
+            return (kind, pid) if result and result.returncode == 0 else None
+
+        def finish(state):
+            if not state:
+                self.restarting = False
+                if generation == self.generation:
+                    self.set_status("Could not close the tracked media app")
+                return
+            self.wait_for_app_exit(*state, time.monotonic() + 10, generation)
+
+        self.submit("window", begin, finish)
+
+    def wait_for_app_exit(self, kind, pid, deadline, generation):
         try:
-            os.kill(old_pid, 0)
-            still_running = current_kind == old_kind and current_pid == old_pid
+            os.kill(pid, 0)
+            still_running = read_app_state() == (kind, pid)
         except OSError:
             still_running = False
+        if still_running and time.monotonic() < deadline:
+            self.after(200, lambda: self.wait_for_app_exit(kind, pid, deadline, generation))
+            return
         if still_running:
-            if time.monotonic() >= self.restart_deadline:
+            self.restarting = False
+            if generation == self.generation:
                 self.set_status("App did not close; restart was cancelled")
-                return
-            self.after(200, lambda: self.wait_for_app_exit(old_kind, old_pid, launch_kind))
             return
-        executables = {
-            "fladder": "/usr/local/bin/launch-fladder",
-            "youtube": "/usr/local/bin/launch-youtube",
-            "limusic": "/usr/local/bin/launch-limusic",
-            "vlc": "/usr/local/bin/launch-vlc",
-        }
-        executable = executables[launch_kind]
-        try:
-            subprocess.Popen([executable], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as error:
-            self.set_status(f"Could not restart app: {error}")
-            return
-        self.close(restore_app=False)
+
+        def restart():
+            launch(f"/usr/local/bin/launch-{kind}")
+            return True
+
+        def finish(ok):
+            self.restarting = False
+            if generation == self.generation:
+                if ok:
+                    self.close(restore_app=False)
+                else:
+                    self.set_status("Could not restart app")
+
+        self.submit("launch", restart, finish)
 
     def on_close_signal(self, _sig, _frame):
-        self.after(0, self.close)
+        self.after_idle(self.destroy)
 
     def close(self, restore_app=True):
+        if not (self.visible or self.opening):
+            return
+        self.generation += 1
+        self.visible = self.opening = False
+        self.keyboard_mode = self.media_mode = False
+        self.withdraw()
+        if restore_app and self.target_window:
+            target = self.target_window
+            self.submit("window", lambda: command(["wmctrl", "-ia", hex(target)]))
+
+    def destroy(self):
         if self.closing:
             return
         self.closing = True
+        for callback in self.tk.splitlist(self.tk.call("after", "info")):
+            self.after_cancel(callback)
+        for worker in self.jobs.values():
+            worker.shutdown(wait=False, cancel_futures=True)
+        self.completions.clear()
+        super().destroy()
+
+
+def activate_flex():
+    result = command(["wmctrl", "-l"])
+    if result and result.returncode == 0:
+        for line in result.stdout.splitlines():
+            if "flex" in line.lower():
+                command(["wmctrl", "-ia", line.split()[0]])
+                break
+
+
+def run_overlay(show):
+    with OVERLAY_LOCK.open("a") as lock:
         try:
-            if PID_FILE.read_text().strip() == str(os.getpid()):
-                PID_FILE.unlink(missing_ok=True)
-        except OSError:
-            pass
-        self.destroy()
-        if restore_app and self.target_window:
-            command(["wmctrl", "-ia", hex(self.target_window)])
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if show:
+                for _ in range(10):
+                    if request_overlay(b"toggle"):
+                        break
+                    time.sleep(.02)
+            return
+
+        app = None
+        stop_requested = False
+
+        def terminate(sig, frame):
+            nonlocal stop_requested
+            stop_requested = True
+            if app is not None:
+                app.on_close_signal(sig, frame)
+
+        signal.signal(signal.SIGTERM, terminate)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+            OVERLAY_SOCKET.unlink(missing_ok=True)
+            receiver.bind(str(OVERLAY_SOCKET))
+            OVERLAY_SOCKET.chmod(0o600)
+            receiver.setblocking(False)
+            try:
+                app = ControlOverlay(show=show)
+                if stop_requested:
+                    app.destroy()
+                    return
+
+                def receive_request(server, _mask):
+                    request = server.recv(32)
+                    if request == b"toggle":
+                        app.toggle()
+                    elif request == b"stop":
+                        app.destroy()
+
+                app.createfilehandler(receiver, tk.READABLE, receive_request)
+                try:
+                    app.mainloop()
+                finally:
+                    app.deletefilehandler(receiver)
+            finally:
+                OVERLAY_SOCKET.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    if "--toggle" in sys.argv:
-        toggle_overlay()
-    else:
-        try:
-            log_event(f"opening overlay display={os.environ.get('DISPLAY', '')}")
-            app = ControlOverlay()
-            signal.signal(signal.SIGTERM, app.on_close_signal)
-            app.mainloop()
-        except Exception:
-            log_event(traceback.format_exc())
-            raise
+    try:
+        run_overlay(show="--daemon" not in sys.argv)
+    except Exception:
+        log_event(traceback.format_exc())
+        raise
 PYEOF
 chmod +x /usr/local/bin/tv-overlay.py

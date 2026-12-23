@@ -3,15 +3,18 @@
 ## Hardware validation still required
 
 - [ ] On supported ARM64 DietPi images, build the pinned LiMusic Native beta.3
-  and its login companion from source as the TV user. Verify login, Android
-  linking, and playback.
+  and its login companion from source as the TV user, including on a 4 GB
+  device. Verify login, Android linking, and playback. The build requires
+  Debian `lld` (`ld.lld`); inspect `~/.cache/tv-limusic/build.log` and its
+  reported build stage when investigating failures.
 - [ ] Verify phone pairing and expiry of the 90-second pairing window, A2DP
   routing and reconnect, and latency on target Raspberry Pi hardware.
 - [ ] Verify CEC focus, Back, and the Green side panel at TV viewing distance.
   Verify software bass/treble on stereo output, output switching, and gain
   persistence across session restarts.
 - [ ] Verify wallpaper preview, confirmation, and launcher reload on settings
-  exit; check the restored launcher clock and date against the OS.
+  exit across all eight palettes and menu accents; check the restored launcher
+  clock and date against the OS.
 - [ ] Boot DietPi with and without an Ethernet cable; verify login starts
   without waiting for DHCP and the preferred route changes correctly when
   Ethernet becomes available or loses carrier.
@@ -32,7 +35,9 @@
 - [x] Refresh the D-pad screens, Green side panel, and unbranded Flex home.
   Import icons while retaining focus colors and restore the clock and date.
 - [x] Add an aurora palette picker with preview, confirmation, and launcher
-  reload on settings exit.
+  reload on settings exit; provide eight wallpaper/menu accent palettes.
+- [x] Add Nanoleaf Deck, Bluetooth now-playing controls, app hide/restore and
+  supported safe removal, and Photos slideshow from mounted folders.
 - [x] Make Back return from Flex Launcher submenus.
 - [x] Provide sudo-authorized in-app setup updates with explicit confirmation
   and separate opt-in Pre-release and Nightly channel selection.
