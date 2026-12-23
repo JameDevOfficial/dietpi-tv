@@ -109,6 +109,11 @@ the interactive administrator CLI update.
 
 ## Troubleshooting
 
+- **Updates report `Could not resolve host: api.github.com`:** the device could
+  not look up GitHub's address. Use `ip route show default` to check the
+  gateway, look for `nameserver` entries in `/etc/resolv.conf`, and see whether
+  `getent ahosts github.com` also fails. DietPi manages the Ethernet gateway and
+  DNS settings under **Network Options: Adapters → Ethernet**.
 - **Green does nothing:** try **Options → Quick Controls** and check
   `/tmp/dietpi-tv-overlay.log` for CEC key and startup events.
 - **A phone pairs but no audio plays:** select the TV as the phone's media

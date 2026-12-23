@@ -150,7 +150,17 @@ def start_wifi(wait):
             raise WifiError("Wi-Fi authentication timed out. Check the passphrase and signal.")
 
     # Ethernet / dhclient uses metric 0. Leave WLAN available as a fallback.
-    dhcp = ("/usr/sbin/dhcpcd", "-4", "-A", "-m", "3003", "-C", "wpa_supplicant")
+    # dhcpcd's resolv.conf hook is global: a scanning/disconnected wlan0 can
+    # otherwise replace DNS supplied by the active Ethernet lease.
+    ethernet_default = run(IP, "-4", "route", "show", "default", "dev", "eth0").stdout.strip()
+    existing_dns = Path("/etc/resolv.conf")
+    try:
+        has_dns = any(line.strip().startswith("nameserver ") for line in existing_dns.read_text().splitlines())
+    except OSError:
+        has_dns = False
+    dhcp = ["/usr/sbin/dhcpcd", "-4", "-A", "-m", "3003", "-C", "wpa_supplicant"]
+    if ethernet_default or has_dns:
+        dhcp.extend(("-C", "resolv.conf"))
     mode = ("-w", "-t", "15") if wait else ("-b",)
     if run(*dhcp, *mode, "wlan0", timeout=18 if wait else 5).returncode:
         raise WifiError("Could not obtain an IPv4 lease on Wi-Fi." if wait else "Could not start Wi-Fi DHCP.")

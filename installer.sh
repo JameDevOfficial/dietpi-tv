@@ -116,7 +116,7 @@ resolve_github_repository() {
 
 fetch_latest_release() {
     local repository="$1" channel="$2"
-    local release_json release_metadata release_endpoint response http_status metadata_status=0
+    local release_json release_metadata release_endpoint response http_status curl_status=0 metadata_status=0
     if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
         err "Update checks require curl and python3."
         return 1
@@ -126,15 +126,23 @@ fetch_latest_release() {
         pre-release) release_endpoint="releases?per_page=100" ;;
         nightly) release_endpoint="releases/tags/nightly" ;;
     esac
-    if ! response=$(curl -q -sSL --proto-redir '=https' --max-time 15 -w $'\n%{http_code}' \
-        "https://api.github.com/repos/${repository}/${release_endpoint}"); then
-        err "Could not reach GitHub releases for ${repository}."
+    response=$(curl -q -sSL --proto-redir '=https' --max-time 15 -w $'\n%{http_code}' \
+        "https://api.github.com/repos/${repository}/${release_endpoint}") || curl_status=$?
+    if [[ "$curl_status" != 0 ]]; then
+        case "$curl_status" in
+            5) err "DNS could not resolve the proxy for GitHub. Check the proxy settings and DNS." ;;
+            6) err "DNS lookup failed while reaching GitHub (api.github.com). Check the default route and DNS settings." ;;
+            *) err "Could not reach GitHub releases for ${repository}." ;;
+        esac
         return 1
     fi
     http_status="${response##*$'\n'}"
     release_json="${response%$'\n'*}"
     if [[ "$http_status" == 404 && "$channel" != "pre-release" ]]; then
         return 3
+    elif [[ "$http_status" == 429 ]]; then
+        err "GitHub API rate limit reached for ${repository} (HTTP ${http_status}). Wait before checking again."
+        return 1
     elif [[ "$http_status" != 200 ]]; then
         err "Could not query GitHub releases for ${repository} (HTTP ${http_status})."
         return 1
@@ -351,6 +359,12 @@ generate_diagnostic_report() {
 
         echo -e "\n--- NETWORK & WIFI ---"
         ip -br addr 2>&1 || true
+        echo "IPv4 default routes:"
+        ip -4 route show default 2>&1 || true
+        echo "IPv6 default routes:"
+        ip -6 route show default 2>&1 || true
+        echo "Configured nameservers:"
+        grep -E '^[[:blank:]]*nameserver[[:blank:]]+' /etc/resolv.conf 2>&1 || true
         /usr/sbin/iw dev 2>&1 || true
         /usr/sbin/rfkill list 2>&1 || true
 

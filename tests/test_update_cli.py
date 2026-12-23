@@ -308,7 +308,8 @@ curl() {
             unavailable = self.run_bash(script, "stable", "true")
             prerelease = self.run_bash(script, "pre-release", "true")
             nightly = self.run_bash(script, "nightly", "true")
-            rate_limited = self.run_bash("STABLE_HTTP_STATUS=403\n" + script, "stable", "true")
+            forbidden = self.run_bash("STABLE_HTTP_STATUS=403\n" + script, "stable", "true")
+            rate_limited = self.run_bash("STABLE_HTTP_STATUS=429\n" + script, "stable", "true")
         self.assertEqual(stable.returncode, 0, stable.stderr)
         self.assertIn("No stable release", stable.stdout)
         self.assertIn("--nightly", stable.stdout)
@@ -318,9 +319,37 @@ curl() {
             nightly.stdout.strip(),
             f"available\t1.9.0-rc.3\t2.0.0-nightly.7\tnightly\t{'0' * 64}",
         )
+        self.assertEqual(forbidden.returncode, 1)
+        self.assertIn("HTTP 403", forbidden.stderr)
+        self.assertNotIn("rate limit", forbidden.stderr)
         self.assertEqual(rate_limited.returncode, 1)
-        self.assertIn("HTTP 403", rate_limited.stderr)
+        self.assertIn("GitHub API rate limit reached", rate_limited.stderr)
         self.assertNotIn("No stable", rate_limited.stderr)
+
+    def test_release_lookup_distinguishes_dns_errors_from_other_transport_failures(self):
+        script = self.updater_functions() + """
+curl() {
+    printf '\\n000'
+    return "$curl_exit"
+}
+curl_exit="$1"
+CHECK_DETAILS=true
+UPDATE_CHANNEL=nightly
+VERSION_DIR=/dev/null
+"$2" tv/setup
+"""
+        for curl_exit, diagnostic in (
+            ("5", "DNS could not resolve the proxy"),
+            ("6", "DNS lookup failed while reaching GitHub (api.github.com)"),
+            ("28", "Could not reach GitHub releases"),
+        ):
+            for entry_point in ("check_for_update", "update_installer"):
+                with self.subTest(curl_exit=curl_exit, entry_point=entry_point):
+                    result = self.run_bash(script, curl_exit, entry_point)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(diagnostic, result.stderr)
+                    self.assertNotIn("rate limit", result.stderr)
+                    self.assertNotIn("Downloading", result.stdout)
 
     def test_rolling_version_change_is_refused_before_download_or_provisioning(self):
         result = self.run_bash(

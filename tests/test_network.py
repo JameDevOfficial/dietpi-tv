@@ -133,13 +133,41 @@ esac
     def test_boot_starts_wifi_dhcp_in_background_with_fallback_metric(self):
         wifi = load_payload("tv-wifi-apply")
         command = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=""))
-        with patch.object(wifi, "run", command):
+        with patch.object(wifi, "run", command), \
+             patch.object(wifi, "Path") as path:
+            path.return_value.read_text.side_effect = OSError
             wifi.start_wifi(wait=False)
         command.assert_any_call(
             "/usr/sbin/dhcpcd", "-4", "-A", "-m", "3003", "-C", "wpa_supplicant",
             "-b", "wlan0", timeout=5,
         )
         self.assertFalse(any("status" in call.args for call in command.call_args_list))
+
+    def test_wifi_dhcp_preserves_dns_when_ethernet_is_active(self):
+        wifi = load_payload("tv-wifi-apply")
+        command = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=""))
+        with patch.object(wifi, "run", command), \
+             patch.object(wifi, "Path") as path:
+            path.return_value.read_text.return_value = ""
+            command.side_effect = lambda *args, **kwargs: subprocess.CompletedProcess(
+                args, 0,
+                stdout="default via 192.168.178.1 dev eth0\n" if args[1:5] ==
+                ( "-4", "route", "show", "default") else "",
+            )
+            wifi.start_wifi(wait=False)
+        dhcp_call = next(call for call in command.call_args_list if call.args[0] == "/usr/sbin/dhcpcd")
+        self.assertIn("-C", dhcp_call.args)
+        self.assertIn("resolv.conf", dhcp_call.args)
+
+    def test_wifi_only_dhcp_keeps_resolver_hook_enabled(self):
+        wifi = load_payload("tv-wifi-apply")
+        command = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=""))
+        with patch.object(wifi, "run", command), \
+             patch.object(wifi, "Path") as path:
+            path.return_value.read_text.side_effect = OSError
+            wifi.start_wifi(wait=False)
+        dhcp_call = next(call for call in command.call_args_list if call.args[0] == "/usr/sbin/dhcpcd")
+        self.assertNotIn("resolv.conf", dhcp_call.args)
 
     def test_wifi_ui_scrolls_and_delivers_credentials_only_on_stdin(self):
         tk = types.SimpleNamespace(Tk=object)
