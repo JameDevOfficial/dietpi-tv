@@ -11,7 +11,10 @@
   routing and reconnect, and latency on target Raspberry Pi hardware.
 - [ ] Verify CEC focus, Back, and the Green side panel at TV viewing distance.
   Verify software bass/treble on stereo output, output switching, and gain
-  persistence across session restarts.
+  persistence across session restarts. Check USB DAC unplug/replug with live
+  playback, then confirm USB power and speaker behavior after a Pi 5 shutdown.
+- [ ] Check launcher Now Playing visibility and Green controls with Bluetooth
+  and local MPRIS on the TV, including pause and switching to another app.
 - [ ] Verify wallpaper preview, confirmation, and launcher reload on settings
   exit across all eight palettes and menu accents; check the restored launcher
   clock and date against the OS.

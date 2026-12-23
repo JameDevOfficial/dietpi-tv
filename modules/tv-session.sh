@@ -364,14 +364,42 @@ def sink_indices():
 
 
 def outputs():
-    return [name for name in sink_indices() if name not in (EQ, "auto_null")]
+    """Return routable physical sinks only; order is stable and friendly."""
+    sinks = objects("pactl", "--format=json", "list", "sinks")
+    found = []
+    for sink in sinks:
+        name = sink.get("name", "")
+        props = sink.get("properties") or {}
+        description = sink.get("description") or name
+        if (not name or name in (EQ, "auto_null") or name.startswith("tv.")
+                or str(props.get("device.class", "")).lower() == "virtual"
+                or str(props.get("media.class", "")).lower() == "virtual"
+                or str(props.get("node.virtual", "")).lower() == "true"):
+            continue
+        bus = str(props.get("device.bus", "")).lower()
+        path = str(props.get("api.alsa.path", "")).lower()
+        profile = str(props.get("device.profile.name", "")).lower()
+        if bus == "usb":
+            rank = 0
+        elif any(token in f"{path} {profile}" for token in ("hdmi", "displayport")):
+            rank = 1
+        elif "analog" in profile or "analog" in path:
+            rank = 2
+        else:
+            # Keep other non-virtual hardware sinks routable; metadata, not
+            # a display-name keyword, is the evidence that it is a device.
+            if not any(props.get(key) for key in ("device.api", "device.name", "device.bus",
+                                                   "api.alsa.card", "api.alsa.path")):
+                continue
+            rank = 3
+        found.append((rank, str(description).casefold(), name))
+    return [name for _, _, name in sorted(found)]
 
 
 def physical_sink(sinks, preferred=""):
-    if preferred in sinks:
+    if preferred and preferred != "auto" and preferred in sinks:
         return preferred
-    default = run("pactl", "get-default-sink")
-    return default if default in sinks else next(iter(sinks), "")
+    return next(iter(sinks), "")
 
 
 def volume_sink():
@@ -501,7 +529,7 @@ def supervise(config):
         while True:
             time.sleep(1)
             data, sinks = settings(), outputs()
-            output = physical_sink(sinks, data["output"] or active)
+            output = physical_sink(sinks, data["output"] or "auto")
             if process and process.poll() is None and active == output:
                 if not routed:
                     routed = route_to_filter(output)
@@ -517,8 +545,8 @@ def supervise(config):
             if not output:
                 continue
             active = output
-            data["output"] = output
-            config.write_text(json.dumps(graph(data)))
+            runtime_data = dict(data, output=output)
+            config.write_text(json.dumps(graph(runtime_data)))
             try:
                 process = subprocess.Popen(["pipewire", "-c", str(config)])
             except OSError:

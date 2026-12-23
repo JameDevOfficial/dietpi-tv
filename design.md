@@ -48,8 +48,13 @@ on exit from Audio & UI after a successful save.
 The CEC bridge translates remote actions to X11 keys. Back is Backspace in
 Flex (`:back`) and Escape elsewhere; Home closes the active window. The
 The topmost side panel toggles with Green and is also available from Flex. It
-provides Nanoleaf Deck, Bluetooth playback metadata/controls, and app
-hide/restore/restart. The keyboard targets the previously active window. The
+provides Nanoleaf Deck, media playback metadata/controls, and app
+hide/restore/restart. The top-centered Now Playing card appears only while
+playback is active and the launcher is in front; it shares playback state with
+the panel. A compact, passive status row below the date shows the network
+connection, connected Bluetooth, and speaker mute while the launcher is in front.
+Metadata comes from BlueZ and from MPRIS
+players on the TV session bus. The keyboard targets the previously active window. The
 Fladder and YouTube wrappers record the active app. The read-only stats sample
 aggregate CPU utilization, RAM, and SoC temperature; unavailable readings
 display as `N/A`.
@@ -59,9 +64,10 @@ filter sink (`tv.equalizer`) with low and high shelves routed to a real output.
 The selected output and bass/treble gains are saved in the TV user's
 `~/.config/flex-launcher/sound.json`. Audio & UI exposes both tone controls;
 the side panel adjusts the same bass setting. The audio screen also uses `pactl` for
-volume, mute, stereo channel levels/balance, and output selection. Check
-physical output selection, fallback, and playback before and after a session
-restart on the target device.
+volume, mute, stereo channel levels/balance, and output selection. Automatic
+prefers USB audio, then HDMI and analog when available. If a manual preference
+disappears, the session uses an available fallback without overwriting the
+preference. Check switching during playback and device reconnect on target hardware.
 
 ## Apps and pairing
 

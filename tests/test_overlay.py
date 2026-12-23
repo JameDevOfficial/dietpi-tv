@@ -113,7 +113,8 @@ class BlueZTests(unittest.TestCase):
         objects[DEVICE_PATH][self.overlay.DEVICE]["Connected"] = False
         self.assertIsNone(self.overlay.bluez_playback(objects))
         self.call.side_effect = MockBlueZError("org.freedesktop.DBus.Error.ServiceUnknown")
-        self.assertEqual(self.bluez.playback(""), (False, None))
+        # A successful MPRIS scan with no active players confirms playback stopped.
+        self.assertEqual(self.bluez.playback(""), (True, None))
 
 
 class RemoteBindingTests(unittest.TestCase):

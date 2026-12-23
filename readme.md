@@ -31,18 +31,33 @@ to the two-letter code for your location (`AT` is the fallback); see
   and Left/Right adjusts values where shown.
 - **Green / Options → Quick Controls:** open the side panel over the current app
   for volume, mute, bass, Nanoleaf Deck, zoom, keyboard, app hide/restore or
-  restart, and Bluetooth now-playing controls. The
+  restart, and Now Playing controls for Bluetooth and compatible local players. The
   panel shows a clock and read-only CPU, RAM, and SoC temperature. Focus a text
   field in the app before opening the on-screen keyboard.
-- **Options → Audio & UI:** adjust sound, choose an output, test stereo, or
-  restart the TV session. Bass and treble are software controls for stereo
-  PipeWire audio and persist across sessions.
+- **Now Playing:** a compact card at the top center shows the track and artist
+  while music is playing on the launcher. It hides when playback pauses or
+  another app opens. Use Green to open playback controls.
+- **Launcher status:** below the date, small icons show the active Ethernet or
+  Wi-Fi connection, whether a Bluetooth device is connected, and speaker mute.
+- **Options → Audio & UI:** adjust sound, choose a named output or **Automatic**,
+  test stereo, or restart the TV session. Automatic prefers an available USB DAC
+  and falls back to another output. A manual preference is remembered even if
+  the device is unplugged. The screen also shows the active output. Bass and
+  treble are software controls for stereo PipeWire audio and persist across sessions.
 - **Options → Audio & UI → Wallpaper color:** preview eight palettes, including
   Orange Aurora, across the wallpaper and menu accents, then select and confirm
   one. Flex reloads when you leave Audio & UI after saving.
 - **Options → Nanoleaf LEDs → Capture & Zones:** optional letterbox detection
   suppresses LEDs mapped to persistent top/bottom black bars. It is off by
   default and leaves overall brightness and the USB power limit in place.
+
+### USB DAC power on Raspberry Pi 5
+
+If a USB DAC buzzes after shutdown, run `sudo rpi-eeprom-config -e`, set
+`POWER_OFF_ON_HALT=1`, and reboot once to apply the EEPROM change. On a Pi 5,
+subsequent clean power-offs should cut power to all four onboard USB-A ports.
+A DAC with a separate power supply may stay powered. The installer does not
+change the EEPROM automatically.
 
 ## Optional apps
 

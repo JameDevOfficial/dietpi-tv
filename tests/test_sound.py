@@ -63,6 +63,36 @@ class RoutingTests(unittest.TestCase):
             self.audio.move_inputs("speaker", self.audio.EQ, indices, self.graph)
             run.assert_called_once_with("pactl", "move-sink-input", "81", self.audio.EQ)
 
+    def test_automatic_prefers_usb_then_hdmi_then_analog_deterministically(self):
+        sinks = [
+            {"name": "alsa_output.pci.analog", "description": "Built-in Analog Stereo",
+             "properties": {"device.bus": "pci", "device.api": "alsa",
+                            "device.profile.name": "analog-stereo"}},
+            {"name": "alsa_output.hdmi", "description": "HDMI Audio",
+             "properties": {"device.api": "alsa", "api.alsa.path": "hdmi:0"}},
+            {"name": "alsa_output.usb", "description": "USB DAC",
+             "properties": {"device.bus": "usb", "device.api": "alsa"}},
+            {"name": "tv.equalizer", "description": "TV sound", "properties": {}},
+            {"name": "virtual", "description": "Virtual Analog", "properties": {}},
+        ]
+        with patch.object(self.audio, "objects", return_value=sinks):
+            self.assertEqual(self.audio.outputs(), [
+                "alsa_output.usb", "alsa_output.hdmi", "alsa_output.pci.analog"
+            ])
+            self.assertEqual(self.audio.physical_sink(self.audio.outputs(), "auto"), "alsa_output.usb")
+
+    def test_graph_uses_resolved_runtime_target_without_changing_preference(self):
+        persisted = {"bass": 0, "treble": 0, "output": ""}
+        runtime = dict(persisted, output="alsa_output.usb")
+        generated = self.audio.graph(runtime)
+        playback = generated["context.modules"][-1]["args"]["playback.props"]
+        self.assertEqual(playback["target.object"], "alsa_output.usb")
+        self.assertEqual(persisted["output"], "")
+
+    def test_manual_preference_wins_and_missing_manual_falls_back(self):
+        self.assertEqual(self.audio.physical_sink(["usb", "hdmi"], "hdmi"), "hdmi")
+        self.assertEqual(self.audio.physical_sink(["usb", "hdmi"], "disconnected"), "usb")
+
 
 @unittest.skipUnless(os.environ.get("TV_TEST_PIPEWIRE") == "1", "enable isolated PipeWire test with TV_TEST_PIPEWIRE=1")
 class IsolatedPipeWireTests(unittest.TestCase):
@@ -94,12 +124,16 @@ class IsolatedPipeWireTests(unittest.TestCase):
                         factory.name = support.null-audio-sink
                         node.name = test-speakers
                         media.class = Audio/Sink
+                        device.api = "alsa"
+                        api.alsa.path = "hw:0,0"
                         audio.position = [ FL FR ]
                     } }
                     { factory = adapter args = {
                         factory.name = support.null-audio-sink
                         node.name = other-speakers
                         media.class = Audio/Sink
+                        device.api = "alsa"
+                        api.alsa.path = "hw:1,0"
                         audio.position = [ FL FR ]
                     } }
                 ]
@@ -149,6 +183,9 @@ class IsolatedPipeWireTests(unittest.TestCase):
                 volume = run("pactl", "get-sink-volume", "test-speakers")
                 self.assertIn("37%", volume)
                 self.assertIn("52%", volume)
+                state = config / "flex-launcher/sound.json"
+                state.parent.mkdir(parents=True, exist_ok=True)
+                state.write_text(json.dumps({"bass": 0, "treble": 0, "output": "test-speakers"}))
                 source = start("pacat", "--playback", stdin=subprocess.PIPE)
                 source.stdin.write(bytes(16384))
                 source.stdin.flush()
@@ -158,8 +195,9 @@ class IsolatedPipeWireTests(unittest.TestCase):
                 wait_for(lambda: run("pactl", "get-default-sink") == "tv.equalizer")
                 audio = load_audio()
                 with patch.object(audio, "run", side_effect=run), patch.dict(os.environ, env):
-                    audio.STATE = config / "flex-launcher/sound.json"
+                    audio.STATE = state
                     indices = audio.sink_indices()
+                    wait_for(lambda: audio.linked_output(audio.objects("pw-dump"), "test-speakers"))
                     graph = audio.objects("pw-dump")
                     self.assertTrue(audio.linked_output(graph, "test-speakers"))
                     self.assertFalse(audio.linked_output(graph, audio.EQ))
@@ -180,7 +218,7 @@ class IsolatedPipeWireTests(unittest.TestCase):
                     audio.save({**audio.settings(), "output": "other-speakers"})
                     wait_for(lambda: audio.linked_output(audio.objects("pw-dump"), "other-speakers"))
                     wait_for(lambda: app_sink() == audio.sink_indices().get(audio.EQ))
-                    self.assertEqual(audio.volume_sink(), "other-speakers")
+                    wait_for(lambda: audio.volume_sink() == "other-speakers")
                     supervisor.terminate()
                     supervisor.wait(timeout=6)
                     self.assertEqual(run("pactl", "get-default-sink"), "other-speakers")

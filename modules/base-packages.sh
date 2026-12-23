@@ -6,7 +6,7 @@ REQUIRED_PKGS=(
     libgl1-mesa-dri mesa-va-drivers mesa-vulkan-drivers libgles2 libegl1
     libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-ttf-2.0-0
     curl wget ca-certificates jq gnupg usbutils
-    python3 python3-pil python3-pil.imagetk python3-tk python3-numpy python3-pip python3-hid libhidapi-hidraw0
+    python3 python3-dbus python3-pil python3-pil.imagetk python3-tk python3-numpy python3-pip python3-hid libhidapi-hidraw0
     wpasupplicant dhcpcd-base iw rfkill wireless-tools
     xdotool cec-utils
     flatpak

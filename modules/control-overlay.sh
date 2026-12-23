@@ -78,6 +78,8 @@ if __name__ == "__main__":
 
 
 import json
+import ctypes
+import ctypes.util
 import queue
 import signal
 import tkinter as tk
@@ -250,6 +252,14 @@ def media_text(value):
     return " ".join(str(value).split())[:240] if isinstance(value, str) else ""
 
 
+def media_source_label(session):
+    if session.device == "mpris":
+        return "Local player"
+    if session.device.startswith("/org/bluez/") or session.device:
+        return "Bluetooth audio"
+    return "Media player"
+
+
 class Playback(NamedTuple):
     device: str
     player: str
@@ -323,16 +333,39 @@ class BlueZ:
         return self.bus.call_blocking(BLUEZ, path, interface, method, "", (), timeout=1)
 
     def playback(self, preferred):
+        session = None
+        bluez_available = False
         try:
             objects = self.call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
-            return True, bluez_playback(objects, preferred)
+            bluez_available = True
+            session = bluez_playback(objects, preferred)
+            if session and session.status not in ("playing", "paused"):
+                session = None
+            if session and session.active:
+                return True, session
         except Exception as error:
             # BlueZ and python3-dbus are optional on installations without Bluetooth.
             if isinstance(error, (ImportError, OSError)) or hasattr(error, "get_dbus_name"):
-                return False, None
-            raise
+                pass
+            else:
+                raise
+        available, local = local_mpris_playback()
+        if local and local.active:
+            return True, local
+        if session:
+            return True, session
+        return available or bluez_available, local
 
     def action(self, session, action):
+        if session.device == "mpris":
+            try:
+                import dbus
+                bus = dbus.SessionBus()
+                player = bus.get_object(session.player, "/org/mpris/MediaPlayer2")
+                dbus.Interface(player, "org.mpris.MediaPlayer2.Player").__getattr__(action)(timeout=.7)
+                return True
+            except Exception:
+                return False
         for path, interface in ((session.player, PLAYER), (session.controller, CONTROLLER)):
             if not path:
                 continue
@@ -350,6 +383,41 @@ class BlueZ:
                 ):
                     return False
         return False
+
+
+def local_mpris_playback():
+    """Read ordinary desktop players from the TV user's session bus."""
+    try:
+        import dbus
+        bus = dbus.SessionBus()
+        names = bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus")
+        names = names.ListNames(timeout=.7)
+        players = []
+        for name in names:
+            if not str(name).startswith("org.mpris.MediaPlayer2."):
+                continue
+            try:
+                obj = bus.get_object(name, "/org/mpris/MediaPlayer2")
+                props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+                status = str(props.Get("org.mpris.MediaPlayer2.Player", "PlaybackStatus", timeout=.7)).lower()
+                metadata = props.Get("org.mpris.MediaPlayer2.Player", "Metadata", timeout=.7)
+                duration = int(metadata["mpris:length"]) // 1000 if metadata.get("mpris:length") else None
+                position = props.Get("org.mpris.MediaPlayer2.Player", "Position", timeout=.7)
+                players.append(Playback(
+                    "mpris", str(name), "", status,
+                    media_text(metadata.get("xesam:title")),
+                    media_text(", ".join(str(value) for value in metadata.get("xesam:artist", ()))
+                               if metadata.get("xesam:artist") else ""),
+                    media_text(metadata.get("xesam:album")), int(position) // 1000, duration,
+                ))
+            except Exception:
+                continue
+        players = [player for player in players if player.status in ("playing", "paused")]
+        return (True, max(players, key=lambda player: player.active)) if players else (True, None)
+    except Exception as error:
+        if isinstance(error, (ImportError, OSError)) or hasattr(error, "get_dbus_name"):
+            return False, None
+        raise
 
 
 def media_theme():
@@ -374,10 +442,105 @@ def media_theme():
     return accent, None
 
 
+def palette_background():
+    try:
+        import tv_wallpaper
+        name = tv_wallpaper.current()
+        color = tv_wallpaper.COLORS[name]
+        return color if re.fullmatch(r"#[a-fA-F0-9]{6}", color) else BG_CANVAS
+    except (ImportError, AttributeError, KeyError, OSError, ValueError):
+        return BG_CANVAS
+
+
+def subtle_surface(color):
+    try:
+        channels = [int(color[index:index+2], 16) for index in (1, 3, 5)]
+        return "#" + "".join(f"{min(255, value + 9):02x}" for value in channels)
+    except (TypeError, ValueError):
+        return "#172A43"
+
+
 def active_window():
-    result = command(["xdotool", "getactivewindow"], timeout=.12)
-    output = result.stdout.strip() if result and result.returncode == 0 else ""
-    return int(output) if output.isdecimal() else 0
+    result = command(["xprop", "-root", "_NET_ACTIVE_WINDOW"], timeout=.5)
+    match = re.search(r"window id #\s*(0x[0-9a-f]+|\d+)", result.stdout, re.IGNORECASE) if result and result.returncode == 0 else None
+    try:
+        return int(match.group(1), 0) if match else 0
+    except ValueError:
+        return 0
+
+
+def launcher_is_active():
+    """Match Flex's X11 class, not a title substring that could be a video."""
+    window = active_window()
+    if not window:
+        return False
+    result = command(["xprop", "-id", hex(window), "WM_CLASS"], timeout=.5)
+    return bool(result and result.returncode == 0 and
+                re.search(r'"flex-launcher"', result.stdout, re.IGNORECASE))
+
+
+def set_rounded_passive_shape(window, width, height, radius=18):
+    """Give the passive card true rounded X11 corners and no input region."""
+    try:
+        x11 = ctypes.CDLL(ctypes.util.find_library("X11"))
+        xext = ctypes.CDLL(ctypes.util.find_library("Xext"))
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XQueryTree.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        x11.XQueryTree.restype = ctypes.c_int
+        x11.XFree.argtypes = [ctypes.c_void_p]
+        display = x11.XOpenDisplay(None)
+        if not display:
+            return False
+        root, parent = ctypes.c_ulong(), ctypes.c_ulong()
+        children = ctypes.POINTER(ctypes.c_ulong)()
+        child_count = ctypes.c_uint()
+        if not x11.XQueryTree(display, int(window), ctypes.byref(root), ctypes.byref(parent),
+                              ctypes.byref(children), ctypes.byref(child_count)):
+            x11.XCloseDisplay(display)
+            return False
+        if children:
+            x11.XFree(children)
+        if not parent.value or parent.value == root.value or parent.value == int(window):
+            x11.XCloseDisplay(display)
+            return False
+        event_base, error_base = ctypes.c_int(), ctypes.c_int()
+        xext.XShapeQueryExtension.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+                                               ctypes.POINTER(ctypes.c_int)]
+        if not xext.XShapeQueryExtension(display, ctypes.byref(event_base), ctypes.byref(error_base)):
+            x11.XCloseDisplay(display)
+            return False
+        class XRectangle(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_short), ("y", ctypes.c_short),
+                        ("width", ctypes.c_ushort), ("height", ctypes.c_ushort)]
+        xext.XShapeCombineRectangles.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(XRectangle), ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ]
+        radius = min(radius, width // 2, height // 2)
+        rects = []
+        for y in range(height):
+            inset = 0
+            if y < radius:
+                inset = round(radius - (radius * radius - (radius-y-.5) ** 2) ** .5)
+            elif y >= height-radius:
+                dy = y - (height-radius)
+                inset = round(radius - (radius * radius - (dy+.5) ** 2) ** .5)
+            rects.append(XRectangle(inset, y, max(1, width - inset * 2), 1))
+        array = (XRectangle * len(rects))(*rects)
+        for xid in (parent.value, int(window)):
+            xext.XShapeCombineRectangles(display, int(xid), 0, 0, 0, array, len(rects), 0, 0)
+            xext.XShapeCombineRectangles(display, int(xid), 2, 0, 0, None, 0, 0, 0)
+        x11.XFlush(display)
+        x11.XCloseDisplay(display)
+        return True
+    except (OSError, AttributeError, TypeError, ValueError):
+        return False
 
 
 def launch(executable):
@@ -512,57 +675,85 @@ class LightControls:
 
 
 class MediaCard:
-    def __init__(self, parent, width, accent, artwork, dismiss):
-        self.frame = tk.Frame(parent, bg=BG_CANVAS, highlightthickness=1, highlightbackground=BORDER_SUB,
-                              takefocus=0)
+    def __init__(self, parent, width, accent, artwork, dismiss, passive=False):
+        from tv_ui import draw_rounded_rect
+        background = palette_background() if passive else BG_CANVAS
+        if passive:
+            parent.configure(bg=background)
+        self.frame = tk.Frame(parent, bg=background, takefocus=0)
         self.frame.pack(fill="both", expand=True)
-        self.pad = 22
-        header = tk.Frame(self.frame, bg=BG_CANVAS)
-        header.pack(fill="x", padx=self.pad, pady=(16, 8))
-        tk.Label(header, text="BLUETOOTH  /  NOW PLAYING", bg=BG_CANVAS, fg=accent,
-                 font=("DejaVu Sans", 11, "bold")).pack(side="left")
-        if dismiss:
-            tk.Button(header, text="×", command=dismiss, bg=BG_CANVAS, fg=STONE, activebackground=BORDER_SUB,
+        self.surface = tk.Canvas(self.frame, bg=background, highlightthickness=0, bd=0, takefocus=0)
+        self.surface.place(x=0, y=0, relwidth=1, relheight=1)
+        self.surface.bind("<Configure>", lambda event: (
+            self.surface.delete("surface"),
+            draw_rounded_rect(self.surface, 0, 0, event.width, event.height, 18,
+                              fill=background, outline=background, tags="surface")))
+        body = self.body = tk.Frame(self.frame, bg=background)
+        body.pack(fill="both", expand=True, padx=10, pady=8)
+        self.pad = 12
+        header = tk.Frame(body, bg=background)
+        if not passive:
+            header.pack(fill="x", padx=self.pad, pady=(16, 8))
+            tk.Label(header, text="NOW PLAYING", bg=background, fg=accent,
+                     font=("DejaVu Sans", 11, "bold")).pack(side="left")
+        if dismiss and not passive:
+            tk.Button(header, text="×", command=dismiss, bg=background, fg=STONE, activebackground=BORDER_SUB,
                       activeforeground=IVORY, relief="flat", bd=0, takefocus=0,
                       font=("DejaVu Sans", 15)).pack(side="right", padx=(12, 0))
-        self.clock = tk.Label(header, bg=BG_CANVAS, fg=IVORY, font=("DejaVu Sans", 12, "bold"))
-        self.clock.pack(side="right")
+        self.clock = tk.Label(header, bg=background, fg=IVORY, font=("DejaVu Sans", 12, "bold"))
+        if not passive:
+            self.clock.pack(side="right")
 
-        details = tk.Frame(self.frame, bg=BG_CANVAS)
+        details = tk.Frame(body, bg=background)
         details.pack(fill="x", padx=self.pad)
         self.artwork = None
-        if artwork is not None:
+        if passive:
+            tk.Label(details, text="♪", bg=subtle_surface(background), fg=accent, width=2,
+                     font=("DejaVu Sans", 18, "bold")).pack(side="left", padx=(0, 9), ipady=2)
+            text_column = tk.Frame(details, bg=background)
+            text_column.pack(side="left", fill="x", expand=True)
+        elif artwork is not None:
             from PIL import ImageTk
-            self.artwork = ImageTk.PhotoImage(artwork, master=self.frame)
+            self.artwork = ImageTk.PhotoImage(artwork, master=body)
             tk.Label(details, image=self.artwork, bg=BG_CANVAS, bd=0).pack(side="right", padx=(12, 0))
-        available = width - self.pad * 2 - (96 if self.artwork is not None else 0)
-        self.title = tk.Label(details, bg=BG_CANVAS, fg=IVORY, anchor="w", justify="left",
-                              font=("DejaVu Sans", 21, "bold"), wraplength=available)
-        self.title.pack(fill="x")
-        self.artist = tk.Label(details, bg=BG_CANVAS, fg=STONE, anchor="w",
-                               font=("DejaVu Sans", 14))
-        self.artist.pack(fill="x")
-        self.album = tk.Label(details, bg=BG_CANVAS, fg=STONE, anchor="w",
+        available = width - self.pad * 2 - (46 if passive else 96 if self.artwork is not None else 0)
+        self.title = tk.Label(details, bg=background, fg=IVORY, anchor="w", justify="left",
+                              font=("DejaVu Sans", 14 if passive else 21, "bold"),
+                              wraplength=0 if passive else available, width=0)
+        self.title.pack(in_=text_column if passive else details,
+                        side="top" if passive else "left", fill="x", expand=not passive)
+        self.artist = tk.Label(details, bg=background, fg=STONE, anchor="w",
+                               font=("DejaVu Sans", 11 if passive else 14), width=0)
+        if passive:
+            self.artist.pack(in_=text_column, side="top", fill="x")
+        else:
+            self.artist.pack(fill="x")
+        self.album = tk.Label(details, bg=background, fg=STONE, anchor="w",
                               font=("DejaVu Sans", 12))
-        self.album.pack(fill="x")
+        if not passive:
+            self.album.pack(fill="x")
         self.details_width = available
 
-        self.progress = tk.Canvas(self.frame, height=5, background=BORDER_SUB, highlightthickness=0, bd=0)
-        self.progress.pack(fill="x", padx=self.pad, pady=(13, 3))
-        self.bar = self.progress.create_rectangle(0, 0, 0, 5, fill=accent, width=0)
+        self.progress = tk.Canvas(body, height=2 if passive else 5,
+                                  background=subtle_surface(background) if passive else BORDER_SUB,
+                                  highlightthickness=0, bd=0)
+        self.progress.pack(fill="x", padx=self.pad, pady=(5 if passive else 13, 3))
+        self.progress_height = 2 if passive else 5
+        self.bar = self.progress.create_rectangle(0, 0, 0, self.progress_height, fill=accent, width=0)
         self.fraction = 0
         self.progress.bind("<Configure>", self.paint_progress)
-        footer = tk.Frame(self.frame, bg=BG_CANVAS)
-        footer.pack(fill="x", padx=self.pad)
-        self.elapsed = tk.Label(footer, bg=BG_CANVAS, fg=STONE, font=("DejaVu Sans", 11))
+        footer = tk.Frame(body, bg=background)
+        if not passive:
+            footer.pack(fill="x", padx=self.pad)
+        self.elapsed = tk.Label(footer, bg=background, fg=STONE, font=("DejaVu Sans", 11))
         self.elapsed.pack(side="left")
-        self.duration = tk.Label(footer, bg=BG_CANVAS, fg=STONE, font=("DejaVu Sans", 11))
+        self.duration = tk.Label(footer, bg=background, fg=STONE, font=("DejaVu Sans", 11))
         self.duration.pack(side="right")
-        self.state = tk.Label(footer, bg=BG_CANVAS, fg=accent, font=("DejaVu Sans", 11))
+        self.state = tk.Label(footer, bg=background, fg=accent, font=("DejaVu Sans", 11))
         self.state.pack()
 
     def paint_progress(self, _event=None):
-        self.progress.coords(self.bar, 0, 0, self.progress.winfo_width() * self.fraction, 5)
+        self.progress.coords(self.bar, 0, 0, self.progress.winfo_width() * self.fraction, self.progress_height)
 
     @staticmethod
     def set_text(widget, text):
@@ -571,7 +762,7 @@ class MediaCard:
 
     def fit(self, widget, text):
         from tkinter.font import Font
-        font = Font(root=self.frame, font=widget.cget("font"))
+        font = Font(root=self.body, font=widget.cget("font"))
         if font.measure(text) <= self.details_width:
             return text
         left, right = 0, len(text)
@@ -593,9 +784,9 @@ class MediaCard:
             self.fraction = fraction
             self.paint_progress()
         details = (
-            (session.title or "Bluetooth audio", session.artist or "Unknown artist", session.album or "Unknown album",
+            (session.title or "♪", session.artist or media_source_label(session), session.album or "",
              session.status.replace("-", " ").capitalize())
-            if session else ("Bluetooth audio", "Waiting for a connected player", "", "Idle")
+            if session else ("Nothing playing", "Start playback from any app or device", "", "Idle")
         )
         if details != getattr(self, "details", None):
             self.details = details
@@ -646,6 +837,21 @@ class ControlOverlay(tk.Tk):
         self.position_sample = (None, time.monotonic())
         self.toast = None
         self.toast_timer = None
+        self.launcher_focus = False
+        self.launcher_focus_pending = False
+        self.launcher_status = None
+        self.status_pending = False
+        self.status_next_poll = 0.0
+        self.launcher_status_state = ("", False, False)
+        try:
+            from tv_launcher_status import LauncherStatus, read_status
+            self.status_reader = read_status
+            self.launcher_status = LauncherStatus(
+                self, shape=set_rounded_passive_shape, background=palette_background()
+            )
+            self.launcher_status.place_for_display(self.winfo_screenwidth(), self.winfo_screenheight())
+        except (ImportError, OSError, AttributeError, TypeError, tk.TclError):
+            self.status_reader = None
         self.device_active = ""
         self.media_notice = ""
         self.media_command_pending = False
@@ -683,6 +889,7 @@ class ControlOverlay(tk.Tk):
         self.poll_media()
         self.submit("theme", media_theme, self.apply_theme)
         self.after(500, self.tick)
+        self.after(900, self.refresh_launcher_card)
         self.after(200, self.prewarm_keyboard)
         if show:
             self.open()
@@ -725,29 +932,35 @@ class ControlOverlay(tk.Tk):
 
     def open(self, media=False):
         self.dismiss_toast()
+        if self.launcher_status is not None:
+            self.launcher_status.set_visible(False)
         self.generation += 1
         generation = self.generation
         self.opening = True
         self.target_window = 0
         self.app_kind = ""
         self.control_index = 0
+        try:
+            import tv_wallpaper
+            self.accent = tv_wallpaper.accent()
+        except (ImportError, AttributeError, OSError, ValueError):
+            pass
         self.show_controls()
         if media:
             self.show_media()
         self.refresh_controls()
-
         def display(target):
-            if generation != self.generation or not self.opening:
+            if generation != self.generation:
                 return
-            self.target_window, self.app_kind = target or (0, "")
-            self.opening = False
-            self.visible = True
-            self.raise_overlay()
+            if target:
+                self.target_window, self.app_kind = target
+            if self.opening:
+                self.opening = False
+                self.visible = True
+                self.raise_overlay()
 
         self.submit("window", lambda: (active_window(), read_app_state()[0]), display)
-        # Map promptly even if a wedged window manager or an older action
-        # holds up X11 discovery. Never capture the overlay as its own target.
-        self.after(150, lambda: display(None))
+        display(None)
 
     def raise_overlay(self):
         if not self.visible:
@@ -877,29 +1090,83 @@ class ControlOverlay(tk.Tk):
     def apply_theme(self, theme):
         if theme:
             self.accent, self.wallpaper = theme
+            if self.launcher_status is not None:
+                self.launcher_status.set_background(palette_background())
+                self.launcher_status.update(*self.launcher_status_state, self.accent)
+            if self.toast is not None:
+                self.toast.configure(bg=palette_background())
 
-    def show_toast(self):
-        self.dismiss_toast()
-        self.toast = tk.Toplevel(self, takefocus=0)
-        self.toast.withdraw()
-        self.toast.overrideredirect(True)
-        self.toast.attributes("-topmost", True)
-        width = min(520, round(self.screen_width * .45))
-        card = self.make_media_card(self.toast, width, self.dismiss_toast)
-        tk.Label(card.frame, text="Green  •  Open playback controls", bg=BG_CANVAS, fg=STONE,
-                 font=("DejaVu Sans", 11), anchor="w").pack(fill="x", padx=card.pad, pady=(7, 12))
-        margin = round(self.screen_width * .035)
-        self.toast.update_idletasks()
-        height = card.frame.winfo_reqheight()
-        self.toast.geometry(f"{width}x{height}+{self.screen_width-width-margin}+{self.screen_height-height-margin}")
-        self.toast_card = card
-        self.toast.deiconify()
-        self.toast_timer = self.after(8500, self.dismiss_toast)
+    def refresh_launcher_card(self, schedule=True):
+        if schedule:
+            self.toast_timer = None
+        eligible = bool(self.playback and self.playback.active and not (self.visible or self.opening))
+        if (schedule and (self.launcher_status is not None or eligible)
+                and not self.launcher_focus_pending):
+            self.probe_launcher_focus()
+        if self.launcher_status is not None:
+            foreground = bool(self.launcher_focus and not (self.visible or self.opening))
+            self.launcher_status.set_visible(foreground)
+            if (foreground and not self.status_pending
+                    and time.monotonic() >= self.status_next_poll):
+                self.status_pending = True
+                self.status_next_poll = time.monotonic() + 2.5
+                self.submit("launcher-status", self.status_reader, self.receive_launcher_status)
+        if eligible and self.launcher_focus:
+            if self.toast is None:
+                self.toast = tk.Toplevel(self, takefocus=0)
+                self.toast.withdraw()
+                self.toast.title("Now Playing")
+                self.toast.overrideredirect(True)
+                self.toast.attributes("-topmost", True)
+                self.toast.attributes("-alpha", 0.0)
+                width = min(400, round(self.screen_width * .32))
+                card = MediaCard(self.toast, width, self.accent, None, None, passive=True)
+                card.update_playback(self.playback, self.elapsed())
+                margin = round(self.screen_height * .035)
+                self.toast.update_idletasks()
+                height = card.frame.winfo_reqheight()
+                self.toast.geometry(f"{width}x{height}+{(self.screen_width-width)//2}+{margin}")
+                self.toast.update_idletasks()
+                self.toast.deiconify()
+                self.toast.update_idletasks()
+                if not set_rounded_passive_shape(self.toast.winfo_id(), width, height):
+                    self.toast.destroy()
+                    self.toast = None
+                    if schedule and self.toast_timer is None:
+                        self.toast_timer = self.after(250, self.refresh_launcher_card)
+                    return
+                self.toast.attributes("-alpha", 1.0)
+                self.toast_card = card
+            else:
+                self.toast_card.update_playback(self.playback, self.elapsed())
+        else:
+            self.dismiss_toast()
+        # Track focus independently of the slower media metadata polling so
+        # the passive widget disappears promptly when another app is opened.
+        if schedule and self.toast_timer is None:
+            self.toast_timer = self.after(250, self.refresh_launcher_card)
+
+    def receive_launcher_focus(self, active):
+        self.launcher_focus_pending = False
+        self.launcher_focus = bool(active)
+        if not self.launcher_focus and self.launcher_status is not None:
+            self.launcher_status.set_visible(False)
+        self.refresh_launcher_card(schedule=False)
+
+    def receive_launcher_status(self, state):
+        self.status_pending = False
+        if state and self.launcher_status is not None:
+            self.launcher_status_state = state
+            self.launcher_status.update(*state, self.accent)
+
+    def probe_launcher_focus(self):
+        """Asynchronously report Flex focus for status/card clients."""
+        if self.launcher_focus_pending:
+            return
+        self.launcher_focus_pending = True
+        self.submit("focus", launcher_is_active, self.receive_launcher_focus)
 
     def dismiss_toast(self):
-        if self.toast_timer is not None:
-            self.after_cancel(self.toast_timer)
-            self.toast_timer = None
         if self.toast is not None:
             self.toast.destroy()
             self.toast = None
@@ -924,7 +1191,7 @@ class ControlOverlay(tk.Tk):
         margin = round(self.screen_width * .035)
         self.geometry(f"{width}x{height}+{self.screen_width-width-margin}+{self.screen_height-height-margin}")
         self.media_card = card = self.make_media_card(self.content, width)
-        actions = tk.Frame(card.frame, bg=BG_CANVAS)
+        actions = tk.Frame(card.body, bg=BG_CANVAS)
         actions.pack(fill="x", padx=card.pad, pady=(10, 5))
         buttons = []
         for col, (text, action) in enumerate((
@@ -937,7 +1204,7 @@ class ControlOverlay(tk.Tk):
             button = self.make_button(actions, text, action, 0, col, font_size=13)
             button.grid(row=0, column=col, sticky="ew", padx=3, ipady=4)
             buttons.append(button)
-        self.media_hint = tk.Label(card.frame, bg=BG_CANVAS, fg=STONE, font=("DejaVu Sans", 11), anchor="w")
+        self.media_hint = tk.Label(card.body, bg=BG_CANVAS, fg=STONE, font=("DejaVu Sans", 11), anchor="w")
         self.media_hint.pack(fill="x", padx=card.pad, pady=(4, 8))
         self.focus_row, self.focus_col = 0, 1
         self.set_button_rows([buttons])
@@ -971,7 +1238,13 @@ class ControlOverlay(tk.Tk):
 
     def poll_media(self):
         self.refresh_media()
-        self.after(1000 if self.playback or self.media_mode else 2000, self.poll_media)
+        if self.playback and self.playback.active:
+            interval = 400
+        elif self.launcher_status is not None and self.launcher_focus:
+            interval = 550
+        else:
+            interval = 1500
+        self.after(interval, self.poll_media)
 
     def receive_playback(self, result):
         self.refreshing_media = False
@@ -991,13 +1264,13 @@ class ControlOverlay(tk.Tk):
             self.position_sample = (session.position if session else None, time.monotonic())
         device_active = session.device if session and session.active else ""
         if not device_active:
-            self.dismiss_toast()
+            pass
         elif device_active != self.device_active and not (self.visible or self.opening):
-            self.show_toast()
             self.submit("theme", media_theme, self.apply_theme)
         self.device_active = device_active
         self.update_media_view()
         self.update_control_labels()
+        self.refresh_launcher_card(schedule=False)
 
     def media_action(self, action):
         session = self.playback

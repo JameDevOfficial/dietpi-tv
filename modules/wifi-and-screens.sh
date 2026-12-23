@@ -834,7 +834,7 @@ class AVSettingsApp(tk.Tk):
             ("bass", "Bass", "Low shelf at 105 Hz"),
             ("treble", "Treble", "High shelf at 5.5 kHz"),
             ("mute", "Mute output", "Toggle sound on or off"),
-            ("output", "Output device", "Choose the default audio output"),
+            ("output", "Output device", "Choose Automatic or a preferred audio device"),
             ("test_audio", "Stereo channel test", "Play a left / right speaker test"),
             ("wallpaper", "Wallpaper color", "Choose a palette for the aurora wallpaper"),
             ("restart_ui", "Restart TV session", "Reload launcher and Nanoleaf session"),
@@ -850,7 +850,6 @@ class AVSettingsApp(tk.Tk):
         self.wallpaper = None
         self.wallpaper_page = ""
         self.wallpaper_dirty = False
-        self.refresh_output_names()
         self.refresh_audio()
         self.render()
 
@@ -888,6 +887,7 @@ class AVSettingsApp(tk.Tk):
         self.muted = "yes" in mute.lower()
 
     def refresh_audio(self):
+        self.refresh_output_names()
         self.refresh_volume()
         self.tone_values = self.audio.settings()
         self.sinks = self.audio.outputs()
@@ -909,14 +909,19 @@ class AVSettingsApp(tk.Tk):
 
     def selected_output(self):
         configured = self.tone_values["output"]
-        return configured if configured in self.sinks else next(iter(self.sinks), "")
+        return configured if configured else "auto"
 
     def render(self):
         if self.wallpaper_page:
             self.render_wallpaper()
             return
         out = self.selected_output()
-        output = self.output_names.get(out) or out or "Unavailable"
+        output = ("Automatic" if out == "auto" else
+                  self.output_names.get(out) or f"{out} (unavailable)")
+        active = self.sink
+        if active == "@DEFAULT_SINK@":
+            active = self._output(["pactl", "get-default-sink"])
+        active_label = (self.output_names.get(active) or active) if active in self.sinks else "Unavailable"
         short_output = output if len(output) <= 23 else output[:22] + "…"
         stereo = self.channel_count == 2
         balance = "Centre" if not self.balance else f"{abs(self.balance)}% {'R' if self.balance > 0 else 'L'}"
@@ -937,7 +942,8 @@ class AVSettingsApp(tk.Tk):
         }
         rows = [(label, values.get(code, ""), meters.get(code)) for code, label, _ in self.options]
         channels = f"Left {self.left_pct}%   ·   Right {self.right_pct}%" if stereo else ""
-        detail = "\n\n".join(filter(None, (self.message, output, channels)))
+        detail = "\n\n".join(filter(None, (self.message, f"Preference: {output}",
+                                             f"Active: {active_label}", channels)))
         self.deck.show(rows, self.idx, self.options[self.idx][2],
                        detail,
                        "↑ ↓   Browse      ← →   Adjust      OK   Select      Back   Close")
@@ -990,13 +996,16 @@ class AVSettingsApp(tk.Tk):
         self.render()
 
     def cycle_output(self, direction):
-        if not self.sinks:
+        self.refresh_audio()
+        choices = ["auto", *self.sinks]
+        selected = self.selected_output()
+        if len(choices) == 1 and selected == "auto":
             self.message = "No audio outputs found."
             self.render()
             return
-        data = self.audio.settings()
-        current = self.sinks.index(self.selected_output())
-        data["output"] = self.sinks[(current + direction) % len(self.sinks)]
+        data = self.tone_values.copy()
+        current = choices.index(selected) if selected in choices else (-1 if direction > 0 else 0)
+        data["output"] = choices[(current + direction) % len(choices)]
         try:
             self.audio.save(data)
             self.message = "Switching output…"
