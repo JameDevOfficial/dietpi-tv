@@ -831,11 +831,12 @@ class AVSettingsApp(tk.Tk):
         self.options = [
             ("vol", "Master volume", "Overall output level"),
             ("balance", "Stereo balance", "Left ↔ right channel level"),
-            ("bass", "Bass", "Low shelf at 105 Hz"),
+            ("bass", "Bass", "Low shelf at 105 Hz · −18 to +12 dB"),
             ("treble", "Treble", "High shelf at 5.5 kHz"),
             ("mute", "Mute output", "Toggle sound on or off"),
             ("output", "Output device", "Choose Automatic or a preferred audio device"),
             ("test_audio", "Stereo channel test", "Play a left / right speaker test"),
+            ("receiver", "Phone audio", "Receive Bluetooth or AirPlay audio"),
             ("wallpaper", "Wallpaper color", "Choose a palette for the aurora wallpaper"),
             ("restart_ui", "Restart TV session", "Reload launcher and Nanoleaf session"),
             ("close", "Done", "Return to the launcher"),
@@ -932,13 +933,14 @@ class AVSettingsApp(tk.Tk):
             "treble": f"{self.tone_values['treble']:+d} dB",
             "mute": ("On" if self.muted else "Off") if self.channel_count else "Unavailable",
             "output": short_output,
+            "receiver": "›",
             "wallpaper": self.wallpaper_current if self.wallpaper else "›",
         }
         meters = {
             "vol": self.vol_pct / 100 if self.channel_count else None,
             "balance": (100 + self.balance) / 200 if stereo else None,
-            "bass": (self.tone_values["bass"] + 12) / 18,
-            "treble": (self.tone_values["treble"] + 12) / 18,
+            "bass": self.audio.tone_fraction("bass", self.tone_values["bass"]),
+            "treble": self.audio.tone_fraction("treble", self.tone_values["treble"]),
         }
         rows = [(label, values.get(code, ""), meters.get(code)) for code, label, _ in self.options]
         channels = f"Left {self.left_pct}%   ·   Right {self.right_pct}%" if stereo else ""
@@ -1189,6 +1191,13 @@ class AVSettingsApp(tk.Tk):
             return "break"
         elif code == "test_audio":
             self.play_test()
+        elif code == "receiver":
+            try:
+                subprocess.Popen(["/usr/local/bin/launch-bluetooth-audio"])
+            except OSError:
+                self.message = "Could not open Phone audio."
+                self.render()
+            return "break"
         elif code == "wallpaper":
             self.open_wallpaper()
             return "break"

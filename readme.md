@@ -9,7 +9,7 @@ a 1920×1080 display.
 
 From a checkout, run `sudo bash ./installer.sh`. For a single-file install,
 download `install.sh` from [GitHub Releases](../../releases) and run
-`sudo bash ./install.sh`. No stable release has been published yet; a source
+`sudo bash ./install.sh`. If you want to test unreleased changes, a source
 checkout or the rolling `nightly` prerelease is available.
 
 The installer selects a TV account and can configure TTY1 autostart.
@@ -28,7 +28,8 @@ to the two-letter code for your location (`AT` is the fallback); see
 - **Options:** use the redesigned screens to check system information, connect
   to Wi-Fi, adjust sound, install apps, or check updates. The common layout
   highlights the focused row and shows its context; Up/Down browses, OK selects,
-  and Left/Right adjusts values where shown.
+  and Left/Right adjusts values where shown. Hold an arrow to keep navigating
+  or adjusting; OK, Green and mute still act once per press.
 - **Green / Options → Quick Controls:** open the side panel over the current app
   for volume, mute, bass, Nanoleaf Deck, zoom, keyboard, app hide/restore or
   restart, and Now Playing controls for Bluetooth and compatible local players. The
@@ -47,20 +48,42 @@ to the two-letter code for your location (`AT` is the fallback); see
   and falls back to another output. A manual preference is remembered even if
   the device is unplugged. The screen also shows the active output. Bass and
   treble are software controls for stereo PipeWire audio and persist across sessions.
+  Bass ranges from −18 to +12 dB. Boosts add headroom to help prevent clipping,
+  so they can reduce overall loudness.
+- **Options → Audio & UI → Phone audio:** receive sound from your phone over
+  Bluetooth or the local network in one screen. Enable **AirPlay over Wi-Fi**,
+  then select **TV AirPlay** from an AirPlay sender on the same network. The Pi
+  can use Ethernet or Wi-Fi. On iPhone or iPad, use the audio picker in Control
+  Centre; Android needs an AirPlay-capable sender app. AirPlay is off at TV
+  session startup, keeps playing when you leave the screen, and uses the same
+  speaker and EQ as Bluetooth.
 - **Options → Audio & UI → Wallpaper color:** preview eight palettes, including
   Orange Aurora, across the wallpaper and menu accents, then select and confirm
   one. Flex reloads when you leave Audio & UI after saving.
 - **Options → Nanoleaf LEDs → Capture & Zones:** optional letterbox detection
   suppresses LEDs mapped to persistent top/bottom black bars. It is off by
   default and leaves overall brightness and the USB power limit in place.
+  The Green panel's brightness setting also dims dark and saturated scenes,
+  and shows a lower adaptive USB power cap when it applies.
 
 ### USB DAC power on Raspberry Pi 5
 
-If a USB DAC buzzes after shutdown, run `sudo rpi-eeprom-config -e`, set
-`POWER_OFF_ON_HALT=1`, and reboot once to apply the EEPROM change. On a Pi 5,
-subsequent clean power-offs should cut power to all four onboard USB-A ports.
-A DAC with a separate power supply may stay powered. The installer does not
-change the EEPROM automatically.
+On a Pi 5 booted from SD or internal NVMe, the installer adds a final shutdown
+hook that cuts power to the onboard USB-A ports together on clean power-off.
+Reboots leave the ports alone. To skip the hook, create
+`/etc/dietpi-tv-keep-usb-power`. An independently powered hub or amplifier can
+remain on. If needed, check `sudo rpi-eeprom-config` for `POWER_OFF_ON_HALT=1`;
+the installer does not write the EEPROM.
+
+### HDMI when the TV wakes up late
+
+With the TV on and showing the Pi's HDMI input, run
+`sudo tv-hdmi-recovery enable HDMI-A-1` for the port beside USB-C power
+(`HDMI-A-2` for the other port). The tool saves the actual TV's display data
+(EDID) and forces that digital output from the next boot. It preserves the
+original boot command line in `cmdline.txt.pre-tv-hdmi`. To undo it, run
+`sudo tv-hdmi-recovery disable HDMI-A-1`, using the same port. Disable recovery
+before switching to a different display, then capture its EDID if needed.
 
 ## Optional apps
 
@@ -75,7 +98,7 @@ rule. Choose **Restart Flex Launcher** after installing to see the new tiles.
 | Jellyfin | Installs Fladder from Flathub for ARM64. Set the server in Fladder on first launch. |
 | YouTube | Installs Chromium for TV mode. The tile prefers an existing VacuumTube install. |
 | LiMusic | Builds the pinned upstream LiMusic Native `native-v2.0.0-beta.3` source as the non-root TV user. The Linux binaries published for Native beta.2 and beta.3 are x86-64 only. The Android app can control the Pi player; Listen Together relays playback state and the Pi plays its own audio. |
-| Bluetooth Audio | Receives generic phone audio over A2DP using BlueZ and BlueALSA, with playback through the TV session's PipeWire PulseAudio interface. |
+| Bluetooth Audio | Adds A2DP reception and pairing to Phone audio, and adds a launcher shortcut to the same screen. |
 | VLC | Opt-in local and network media player. |
 | Photos | Shows local photos in a fullscreen slideshow. Choose an already-mounted folder; mount USB drives before opening Photos. |
 
@@ -98,8 +121,7 @@ data from the SponsorBlock service using YouTube video IDs.
 
 **Options → Updates** checks the selected channel. Stable is the default;
 **Pre-release** checks versioned prereleases only, while **Nightly** checks the
-rolling nightly release only. Until a stable release is published, explicitly
-opt in to either test channel. Applying
+rolling nightly release only. Explicitly opt in to either test channel. Applying
 an update is a separate confirmation and uses existing sudo authorization.
 It verifies that the installer matches the checked release and runs full
 provisioning while preserving the TV account and TTY1 autostart settings. If

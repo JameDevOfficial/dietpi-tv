@@ -3,6 +3,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -18,7 +19,7 @@ BLUEZ_OWNER = ":1.2"
 def heredoc(module, path):
     source = (MODULES / module).read_text()
     match = re.search(
-        rf"^cat > {re.escape(path)} << '(\w+)'\n(.*?)^\1$",
+        rf"^[ \t]*cat > {re.escape(path)} << '(\w+)'\n(.*?)^\1$",
         source, re.MULTILINE | re.DOTALL,
     )
     if not match:
@@ -201,6 +202,7 @@ class PairingTests(unittest.TestCase):
         self.screen.agent = Mock()
         self.screen.pending = self.screen.approved = None
         self.screen.registered = True
+        self.screen.airplay_page = False
         self.screen.index = 0
         self.screen.deadline = 190
         self.screen.draw = Mock()
@@ -287,6 +289,133 @@ class PairingTests(unittest.TestCase):
         ])
         agent.remove_from_connection.assert_called_once()
         self.assertIsNone(self.screen.agent)
+
+
+class AirPlayTests(unittest.TestCase):
+    def setUp(self):
+        screen = self.screen = PAIRING.Receiver.__new__(PAIRING.Receiver)
+        screen.airplay_page = False
+        screen.pending = screen.deadline = 0
+        screen.adapter = None
+        screen.index = 0
+        screen.last_view = None
+        screen.deck = Mock()
+        self.service = Mock()
+        service_patch = patch.dict(PAIRING.Receiver.refresh_airplay.__globals__, {
+            "airplay_service": self.service,
+        })
+        service_patch.start()
+        self.addCleanup(service_patch.stop)
+
+    def service_state(self, state, returncode=0, stderr=""):
+        return subprocess.CompletedProcess([], returncode, f"{state}\n", stderr)
+
+    def test_available_without_bluetooth_and_only_starts_on_explicit_selection(self):
+        self.service.side_effect = ["Off", "On", "Off"]
+        self.screen.draw()
+        self.assertIn(("AirPlay over Wi-Fi", "›"), self.screen.last_view[0])
+        self.screen.select(None)
+        self.service.assert_called_once_with("status")
+        self.assertIn(("Turn AirPlay on", "Off"), self.screen.last_view[0])
+        self.screen.select(None)
+        self.assertIn(("Turn AirPlay off", "On"), self.screen.last_view[0])
+        self.screen.select(None)
+        self.assertEqual(self.service.call_args_list, [call("status"), call("start"), call("stop")])
+        self.assertIn(("Turn AirPlay on", "Off"), self.screen.last_view[0])
+        self.screen.back(None)
+        self.assertFalse(self.screen.airplay_page)
+
+    def test_failed_start_reports_failure_and_can_be_retried(self):
+        self.service.side_effect = ["Off", "Failed"]
+        self.screen.select(None)
+        self.screen.select(None)
+        self.assertIn("Could not start AirPlay", self.screen.last_view[3])
+        self.assertIn(("Turn AirPlay on", "Failed"), self.screen.last_view[0])
+
+    def test_running_system_receiver_is_reported_without_starting_or_stopping_it(self):
+        self.service.side_effect = ["Off", "Conflict"]
+        self.screen.select(None)
+        self.screen.select(None)
+        self.assertIn("system Shairport Sync service is already running", self.screen.last_view[3])
+        self.assertEqual(self.service.call_args_list, [call("status"), call("start")])
+
+    def test_playback_status_ignores_corked_airplay_and_unrelated_streams(self):
+        streams = (
+            '[{"properties":{"application.name":"TV AirPlay"},"corked":true},'
+            '{"properties":{"application.name":"Bluetooth Audio"},"corked":false}]'
+        )
+        with patch.object(PAIRING.subprocess, "run", return_value=self.service_state(streams)):
+            self.assertFalse(PAIRING.airplay_playing())
+        with patch.object(PAIRING.subprocess, "run", return_value=self.service_state(
+            '[{"properties":{"application.name":"TV AirPlay"},"corked":false}]'
+        )):
+            self.assertTrue(PAIRING.airplay_playing())
+
+    def test_receiver_configuration_routes_alsa_pulse_and_guards_fresh_package(self):
+        config = heredoc("receivers.sh", "/etc/tv-airplay.conf")
+        self.assertIn('output_backend = "alsa";', config)
+        self.assertIn('output_device = "pulse";', config)
+        self.assertNotIn("sink =", config)
+        guard = heredoc("receivers.sh", "/etc/systemd/system/shairport-sync.service.d/90-tv-session-only.conf")
+        self.assertIn("ConditionPathExists=!/dev/null", guard)
+        module = (MODULES / "receivers.sh").read_text()
+        self.assertLess(module.index("systemctl mask shairport-sync.service"), module.index("apt-get install"))
+        self.assertNotIn("systemctl stop shairport-sync.service", module)
+
+
+class AirPlaySessionTests(unittest.TestCase):
+    def test_session_owns_receiver_without_a_user_bus(self):
+        source = heredoc("receivers.sh", "/usr/local/bin/tv-airplay-session")
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            for name, script in {
+                "systemctl": 'test ! -f "$XDG_RUNTIME_DIR/system-active" || echo active\n',
+                "pactl": 'test "$PULSE_SERVER" = "unix:$XDG_RUNTIME_DIR/pulse/native"\n',
+                "shairport-sync": (
+                    'echo "$$" > "$XDG_RUNTIME_DIR/child-pid"\n'
+                    'exec /bin/sleep 120\n'
+                ),
+            }.items():
+                command = runtime / name
+                command.write_text("#!/bin/sh\n" + script)
+                command.chmod(0o755)
+            source = source.replace("/usr/local/bin:/usr/bin", directory)
+            source = source.replace("/usr/bin/systemctl", str(runtime / "systemctl"))
+            source = source.replace("/usr/bin/pactl", str(runtime / "pactl"))
+            script = runtime / "supervisor.py"
+            script.write_text(source)
+            pid_path = runtime / "child-pid"
+            with subprocess.Popen([sys.executable, str(script)], env={"XDG_RUNTIME_DIR": directory}) as worker:
+                try:
+                    socket_path = runtime / "tv-airplay.sock"
+                    deadline = time.monotonic() + 5
+                    with patch.dict(os.environ, {"XDG_RUNTIME_DIR": directory}, clear=True):
+                        status = PAIRING.airplay_service("status")
+                        while status == "Unavailable" and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                            status = PAIRING.airplay_service("status")
+                        self.assertEqual(status, "Off")
+                        self.assertFalse(pid_path.exists())
+                        conflict = runtime / "system-active"
+                        conflict.touch()
+                        self.assertEqual(PAIRING.airplay_service("start"), "Conflict")
+                        self.assertFalse(pid_path.exists())
+                        conflict.unlink()
+                        self.assertEqual(PAIRING.airplay_service("start"), "On")
+                        self.assertEqual(PAIRING.airplay_service("status"), "On")
+                        self.assertEqual(PAIRING.airplay_service("stop"), "Off")
+                        pid_path.unlink(missing_ok=True)
+                        self.assertEqual(PAIRING.airplay_service("start"), "On")
+                        deadline = time.monotonic() + 5
+                        while not pid_path.exists() and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                        child = int(pid_path.read_text())
+                finally:
+                    worker.terminate()
+                    worker.wait(timeout=6)
+            self.assertFalse(socket_path.exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child, 0)
 
 
 if __name__ == "__main__":

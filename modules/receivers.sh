@@ -14,6 +14,174 @@ if ! cmp -s "$bluealsa_override" <(printf '%s\n' "$bluealsa_receiver_unit"); the
     fi
 fi
 
+airplay_missing=()
+for package in libasound2-plugins python3-gi; do
+    if ! dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -Fxq installed; then
+        airplay_missing+=("$package")
+    fi
+done
+new_shairport=false
+if [[ ! -x /usr/local/bin/shairport-sync && ! -x /usr/bin/shairport-sync ]] &&
+   ! dpkg-query -W -f='${db:Status-Status}' shairport-sync-airplay2 2>/dev/null | grep -Fxq installed &&
+   ! systemctl cat shairport-sync.service >/dev/null 2>&1; then
+    airplay_missing+=(shairport-sync)
+    shairport_status=$(dpkg-query -W -f='${db:Status-Status}' shairport-sync 2>/dev/null || true)
+    if [[ -z "$shairport_status" || "$shairport_status" == not-installed ]]; then
+        # DietPi's package explicitly unmasks, enables, and starts its system
+        # service. The drop-in keeps that first install and later upgrades idle.
+        install -d /etc/systemd/system/shairport-sync.service.d
+        cat > /etc/systemd/system/shairport-sync.service.d/90-tv-session-only.conf << 'EOF'
+[Unit]
+ConditionPathExists=!/dev/null
+EOF
+        systemctl mask shairport-sync.service
+        new_shairport=true
+    fi
+fi
+if (( ${#airplay_missing[@]} )); then
+    log "Installing the AirPlay receiver package..."
+    apt-get update 2>&1 | tee -a "$LOG_FILE"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${airplay_missing[@]}" 2>&1 | tee -a "$LOG_FILE"
+fi
+if "$new_shairport"; then
+    systemctl disable shairport-sync.service
+    systemctl mask shairport-sync.service
+fi
+
+cat > /etc/tv-airplay.conf << 'EOF'
+general = {
+    name = "TV AirPlay";
+    output_backend = "alsa";
+    mdns_backend = "avahi";
+    dbus_service_bus = "session";
+    mpris_service_bus = "session";
+};
+alsa = {
+    output_device = "pulse";
+};
+EOF
+
+cat > /usr/local/bin/tv-airplay-session << 'PYEOF'
+#!/usr/bin/python3
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+
+
+class AirPlay:
+    def __init__(self, runtime):
+        self.environment = {
+            **os.environ,
+            "PULSE_SERVER": f"unix:{runtime}/pulse/native",
+            "PULSE_PROP_OVERRIDE": "application.name='TV AirPlay'",
+        }
+        self.process = None
+        self.state = "Off"
+
+    def status(self):
+        if self.process is not None and self.process.poll() is not None:
+            self.process = None
+            self.state = "Failed"
+        return self.state
+
+    def start(self):
+        if self.status() == "On":
+            return self.state
+        executable = shutil.which("shairport-sync", path="/usr/local/bin:/usr/bin")
+        if not executable:
+            self.state = "Unavailable"
+            return self.state
+        try:
+            service = subprocess.run(
+                ["/usr/bin/systemctl", "is-active", "shairport-sync.service"],
+                capture_output=True, text=True, timeout=2, check=False,
+            )
+            if service.stdout.strip() in ("active", "activating", "reloading"):
+                self.state = "Conflict"
+                return self.state
+            subprocess.run(
+                ["/usr/bin/pactl", "get-default-sink"], env=self.environment,
+                stdout=subprocess.DEVNULL, check=True, timeout=2,
+            )
+            self.process = subprocess.Popen(
+                [executable, "-c", "/etc/tv-airplay.conf"], env=self.environment,
+            )
+            self.state = "On"
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Could not start AirPlay: {exc}", flush=True)
+            self.state = "Failed"
+        return self.state
+
+    def stop(self):
+        if self.process is not None:
+            if self.process.poll() is None:
+                try:
+                    self.process.terminate()
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+            self.process = None
+        self.state = "Off"
+        return self.state
+
+
+def main():
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    owner = os.getppid()
+    if owner == 1:
+        return
+    os.umask(0o077)
+    with (runtime / "tv-airplay.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        path = runtime / "tv-airplay.sock"
+        path.unlink(missing_ok=True)
+        receiver = AirPlay(runtime)
+        actions = {b"status": receiver.status, b"start": receiver.start, b"stop": receiver.stop}
+        running = True
+
+        def finish(*_):
+            nonlocal running
+            running = False
+
+        signal.signal(signal.SIGTERM, finish)
+        signal.signal(signal.SIGHUP, finish)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(path))
+            server.listen()
+            server.settimeout(0.5)
+            try:
+                while running and os.getppid() == owner:
+                    try:
+                        connection, _ = server.accept()
+                    except TimeoutError:
+                        continue
+                    with connection:
+                        connection.settimeout(0.5)
+                        try:
+                            with connection.makefile("rb") as request:
+                                action = actions.get(request.readline(16).strip())
+                            if action is not None:
+                                connection.sendall(action().encode("ascii") + b"\n")
+                        except OSError:
+                            pass
+            finally:
+                receiver.stop()
+                path.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()
+PYEOF
+chmod 755 /usr/local/bin/tv-airplay-session
+
 cat > /usr/local/bin/tv-build-limusic << 'EOF'
 #!/usr/bin/env bash
 # Build the native beta and its login companion as the TV account.
@@ -123,8 +291,12 @@ chmod 755 /usr/local/bin/tv-build-limusic
 
 cat > /usr/local/bin/tv-bluetooth << 'PYEOF'
 #!/usr/bin/python3
+import json
 import math
+import os
 import signal
+import socket
+import subprocess
 import sys
 import time
 import tkinter as tk
@@ -135,6 +307,7 @@ from gi.repository import GLib
 sys.path.insert(0, "/usr/local/lib")
 from tv_surface import Deck
 
+AIRPLAY_NAME = "TV AirPlay"
 BLUEZ = "org.bluez"
 AGENT = "org.bluez.Agent1"
 PATH = "/org/dietpitv/Pairing"
@@ -146,6 +319,34 @@ AUDIO_SERVICES = {
     f"0000{service}-0000-1000-8000-00805f9b34fb"
     for service in ("110a", "110b", "110c", "110e", "110f")
 }
+
+
+def airplay_service(action):
+    runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    try:
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(5)
+            connection.connect(f"{runtime}/tv-airplay.sock")
+            connection.sendall(action.encode("ascii") + b"\n")
+            with connection.makefile("r", encoding="ascii") as reply:
+                return reply.readline(20).strip() or "Unavailable"
+    except OSError:
+        return "Unavailable"
+
+
+def airplay_playing():
+    try:
+        result = subprocess.run(
+            ["/usr/bin/pactl", "--format=json", "list", "sink-inputs"],
+            capture_output=True, text=True, timeout=1, check=True,
+        )
+        return any(
+            stream.get("properties", {}).get("application.name") == AIRPLAY_NAME
+            and stream.get("corked") is False
+            for stream in json.loads(result.stdout)
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 class Rejected(dbus.DBusException):
@@ -203,19 +404,27 @@ class Receiver(tk.Tk):
     def __init__(self):
         super().__init__()
         self.attributes("-fullscreen", True)
-        self.deck = Deck(self, "Bluetooth Audio")
+        self.deck = Deck(self, "Phone Audio")
         self.pending = self.approved = self.adapter = self.agent = None
         self.registered = False
         self.deadline = self.index = self.next_refresh = 0
         self.devices = {}
         self.last_view = None
         self.notice = ""
+        self.airplay_page = False
+        self.airplay_notice = ""
+        self.airplay_state = ""
+        self.next_airplay_refresh = 0
         self.bind("<Escape>", self.back)
         self.bind("<Return>", self.select)
         for key in ("Up", "Down", "Left", "Right"):
             self.bind(f"<{key}>", self.move)
         self.protocol("WM_DELETE_WINDOW", self.close)
         signal.signal(signal.SIGTERM, lambda *_: self.after_idle(self.close))
+        self.init_bluetooth()
+        self.tick()
+
+    def init_bluetooth(self):
         try:
             self.bus = dbus.SystemBus()
             self.owner = self.bus.get_name_owner(BLUEZ)
@@ -228,7 +437,6 @@ class Receiver(tk.Tk):
             self.refresh_devices(objects)
         except (StopIteration, dbus.DBusException) as exc:
             self.unavailable(exc)
-        self.tick()
 
     def unavailable(self, error):
         self.stop()
@@ -300,8 +508,11 @@ class Receiver(tk.Tk):
         self.notice = ""
 
     def select(self, event):
-        if not self.adapter:
-            self.destroy()
+        if self.airplay_page:
+            if self.index:
+                self.back(event)
+            else:
+                self.toggle_airplay()
             return
         try:
             if self.deadline and not self.pairing():
@@ -318,14 +529,19 @@ class Receiver(tk.Tk):
                     self.notice = "Pairing request declined."
                     no(Rejected())
                 self.index = 0
-            elif self.index:
+            elif self.deadline and self.index:
                 self.close()
                 return
             elif self.deadline:
                 self.stop()
                 self.notice = "Pairing stopped."
-            else:
+            elif self.adapter and not self.index:
                 self.start_pairing()
+            elif self.index == int(bool(self.adapter)):
+                self.open_airplay()
+            else:
+                self.close()
+                return
         except dbus.DBusException as exc:
             print(f"Could not start Bluetooth pairing: {exc}", file=sys.stderr)
             self.notice = "Could not start pairing. Check Bluetooth power and try again."
@@ -337,6 +553,8 @@ class Receiver(tk.Tk):
         while context.pending():
             context.iteration(False)
         now = time.monotonic()
+        if self.airplay_page and now >= self.next_airplay_refresh:
+            self.refresh_airplay()
         if self.deadline and not self.pairing():
             self.notice = "Pairing timed out. Select Pair a phone to try again."
             self.stop()
@@ -373,9 +591,12 @@ class Receiver(tk.Tk):
             self.last_view = view
 
     def draw(self):
+        if self.airplay_page:
+            self.draw_airplay()
+            return
         if not self.adapter:
-            self.show([("Close", "")], "Bluetooth unavailable",
-                      "Check that the Bluetooth adapter and receiver service are running.")
+            self.show([("AirPlay over Wi-Fi", "›"), ("Done", "")], "Bluetooth unavailable",
+                      "Install Bluetooth Audio in Options → Apps, or use AirPlay over the local network.")
             return
         if self.pending:
             device, code, _, _ = self.pending
@@ -400,15 +621,60 @@ class Receiver(tk.Tk):
             detail = "Connected: " + ", ".join(connected)
         else:
             detail = self.notice or "Use Pair a phone to connect a device and play its audio through this TV."
-        self.show([("Pair a phone", "›"), ("Done", "")], self.name, detail)
+        self.show([("Pair a phone", "›"), ("AirPlay over Wi-Fi", "›"), ("Done", "")], self.name, detail)
+
+    def open_airplay(self):
+        self.airplay_page = True
+        self.index = 0
+        self.airplay_notice = ""
+        self.refresh_airplay()
+
+    def refresh_airplay(self):
+        self.next_airplay_refresh = time.monotonic() + 2
+        state = airplay_service("status")
+        self.airplay_state = "Playing" if state == "On" and airplay_playing() else state
+
+    def toggle_airplay(self):
+        if self.airplay_state == "Unavailable":
+            return
+        stopping = self.airplay_state in ("On", "Playing")
+        self.airplay_state = airplay_service("stop" if stopping else "start")
+        if self.airplay_state == "Conflict":
+            self.airplay_notice = "The system Shairport Sync service is already running."
+        elif self.airplay_state in ("Failed", "Unavailable"):
+            verb = "stop" if stopping else "start"
+            self.airplay_notice = f"Could not {verb} AirPlay. Check the TV session and try again."
+        else:
+            self.airplay_notice = ""
+        self.draw()
+
+    def draw_airplay(self):
+        on = self.airplay_state in ("On", "Playing")
+        label = "Turn AirPlay off" if on else "Turn AirPlay on"
+        detail = (
+            f"On a phone or computer on the same local network, open the AirPlay audio picker "
+            f"and choose {AIRPLAY_NAME}. On iPhone or iPad, use Control Centre → Now Playing.\n\n"
+            "Android needs an AirPlay-capable sender app. Turn AirPlay off when finished."
+        )
+        if self.airplay_state == "Unavailable":
+            label = "AirPlay unavailable"
+            detail = "Restart the TV session after installing or updating the AirPlay receiver.\n\n" + detail
+        if self.airplay_notice:
+            detail = f"{self.airplay_notice}\n\n{detail}"
+        self.show([(label, self.airplay_state), ("Back", "")], "AirPlay over Wi-Fi", detail)
 
     def move(self, event):
-        if self.adapter:
-            self.index = 1-self.index
-            self.draw()
+        count = len(self.last_view[0])
+        step = -1 if event.keysym in ("Up", "Left") else 1
+        self.index = (self.index + step) % count
+        self.draw()
 
     def back(self, event):
-        if self.pending or self.deadline:
+        if self.airplay_page:
+            self.airplay_page = False
+            self.index = int(bool(self.adapter))
+            self.draw()
+        elif self.pending or self.deadline:
             self.notice = "Pairing stopped."
             self.stop_and_draw()
         else:

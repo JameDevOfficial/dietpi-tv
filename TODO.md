@@ -9,7 +9,11 @@
   reported build stage when investigating failures.
 - [ ] Verify phone pairing and expiry of the 90-second pairing window, A2DP
   routing and reconnect, and latency on target Raspberry Pi hardware.
-- [ ] Verify CEC focus, Back, and the Green side panel at TV viewing distance.
+- [ ] Enable TV AirPlay and verify discovery, sender audio, EQ, and disconnect
+  from an actual phone. Repeat after returning to the launcher.
+- [ ] Cold-boot with the TV in standby and switch to HDMI afterward; confirm
+  video, HDMI audio, and CEC with the saved EDID.
+- [ ] Verify CEC hold-to-repeat, focus, Back, and the Green side panel at TV viewing distance.
   Verify software bass/treble on stereo output, output switching, and gain
   persistence across session restarts. Check USB DAC unplug/replug with live
   playback, then confirm USB power and speaker behavior after a Pi 5 shutdown.

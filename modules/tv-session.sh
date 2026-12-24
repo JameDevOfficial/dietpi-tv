@@ -342,6 +342,8 @@ STATE = Path.home()/".config/flex-launcher/sound.json"
 EQ = "tv.equalizer"
 PLAYBACK = "tv.to-speakers"
 ACTIVE_OUTPUT = "tv-filter-output"
+TONE_RANGES = {"bass": (-18, 12), "treble": (-12, 6)}
+BASS_FREQ = 105
 
 
 def run(*args):
@@ -359,10 +361,20 @@ def objects(*args):
         return []
 
 
+def clamp_tone(key, value):
+    minimum, maximum = TONE_RANGES[key]
+    return max(minimum, min(maximum, value))
+
+
+def tone_fraction(key, value):
+    minimum, maximum = TONE_RANGES[key]
+    return (clamp_tone(key, value) - minimum) / (maximum - minimum)
+
+
 def settings():
     try:
         data = json.loads(STATE.read_text())
-        return {key: max(-12, min(6, int(data[key]))) for key in ("bass", "treble")} | {"output": str(data["output"])}
+        return {key: clamp_tone(key, int(data[key])) for key in TONE_RANGES} | {"output": str(data["output"])}
     except (OSError, ValueError, TypeError, KeyError):
         return dict(bass=0, treble=0, output="")
 
@@ -440,13 +452,22 @@ def node():
     return node_id(objects("pw-dump"), EQ)
 
 
+def headroom(data):
+    # Leave space for the larger shelf boost; the two shelves act in
+    # different frequency ranges. Flat and cut-only settings keep unity gain.
+    return 10 ** (-max(0, data["bass"], data["treble"]) / 20)
+
+
 def adjust(key, delta):
     data = settings()
-    data[key] = max(-12, min(6, data[key]+delta))
+    gain = clamp_tone(key, data[key] + delta)
+    if gain == data[key]:
+        return True
+    data[key] = gain
     target = node()
     if target is None:
         return False
-    params = f'{{ params = [ "{key}:Gain" {data[key]}.0 ] }}'
+    params = f'{{ params = [ "{key}:Gain" {gain}.0 "headroom:Gain 1" {headroom(data):.8f} ] }}'
     try:
         subprocess.run(["pw-cli", "set-param", str(target), "Props", params], check=True,
                        capture_output=True, timeout=3)
@@ -464,10 +485,14 @@ def graph(data):
         ] + [{"name": "libpipewire-module-filter-chain", "args": {
             "node.description": "TV sound", "audio.channels": 2, "audio.position": ["FL", "FR"],
             "filter.graph": {
-                "nodes": [{"type": "builtin", "label": "bq_"+band+"shelf", "name": name,
+                "nodes": [{"type": "builtin", "label": "mixer", "name": "headroom",
+                           "control": {"Gain 1": headroom(data)}}]
+                         + [{"type": "builtin", "label": "bq_"+band+"shelf", "name": name,
                            "control": {"Freq": freq, "Q": 0.707, "Gain": float(data[name])}}
-                          for name, band, freq in (("bass", "low", 105.0), ("treble", "high", 5500.0))],
-                "links": [{"output": "bass:Out", "input": "treble:In"}]},
+                           for name, band, freq in (("bass", "low", BASS_FREQ), ("treble", "high", 5500.0))],
+                "inputs": ["headroom:In 1"], "outputs": ["treble:Out"],
+                "links": [{"output": "headroom:Out", "input": "bass:In"},
+                          {"output": "bass:Out", "input": "treble:In"}]},
             "capture.props": {"node.name": EQ, "media.class": "Audio/Sink", "priority.session": 1},
             "playback.props": {"node.name": PLAYBACK, "node.passive": True,
                                "target.object": data["output"], "node.dont-fallback": True,

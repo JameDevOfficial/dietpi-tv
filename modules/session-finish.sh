@@ -79,7 +79,9 @@ stop_child() {
 
 overlay_supervisor=
 launcher_pid=
+airplay_supervisor=
 cleanup_overlay() {
+    stop_child "$airplay_supervisor"
     stop_child "$overlay_supervisor"
     /usr/local/bin/tv-overlay.py --stop
     stop_child "$launcher_pid"
@@ -89,6 +91,8 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 session_pid=$$
+/usr/local/bin/tv-airplay-session &
+airplay_supervisor=$!
 (
     overlay_child=
     trap 'stop_child "$overlay_child"; exit 0' HUP INT TERM

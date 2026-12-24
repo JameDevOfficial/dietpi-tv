@@ -93,6 +93,19 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(self.audio.physical_sink(["usb", "hdmi"], "hdmi"), "hdmi")
         self.assertEqual(self.audio.physical_sink(["usb", "hdmi"], "disconnected"), "usb")
 
+    def test_expanded_bass_and_headroom_preserve_legacy_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.audio.STATE = Path(directory) / "sound.json"
+            self.audio.save(dict(bass=6, treble=3, output="test-speaker"))
+            self.assertEqual(self.audio.settings(), dict(bass=6, treble=3, output="test-speaker"))
+            with patch.object(self.audio, "node", return_value=21), patch.object(self.audio.subprocess, "run") as run:
+                self.assertTrue(self.audio.adjust("bass", 20))
+            self.assertEqual(self.audio.settings()["bass"], 12)
+            self.assertIn('"bass:Gain" 12.0 "headroom:Gain 1" 0.25118864', run.call_args.args[0][-1])
+        self.assertEqual(self.audio.tone_fraction("bass", -18), 0)
+        self.assertEqual(self.audio.tone_fraction("bass", 12), 1)
+        self.assertEqual(self.audio.headroom(dict(bass=-18, treble=0)), 1)
+
 
 @unittest.skipUnless(os.environ.get("TV_TEST_PIPEWIRE") == "1", "enable isolated PipeWire test with TV_TEST_PIPEWIRE=1")
 class IsolatedPipeWireTests(unittest.TestCase):

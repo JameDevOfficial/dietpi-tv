@@ -10,10 +10,12 @@ Background Nanoleaf USB HID (37FA:8202) Screen Mirror & Lighting Daemon for Diet
 - Exposes a local Unix domain socket for live control & preview from Options -> Nanoleaf LEDs.
 """
 import json
+import math
 import os
 import socket
 import threading
 import time
+from concurrent.futures import Future, TimeoutError as CommandTimeout
 from queue import Empty, Queue
 from time import monotonic
 
@@ -61,6 +63,13 @@ DEFAULT_CONFIG = {
 }
 
 
+def clamp_brightness(value):
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError("Brightness must be finite")
+    return max(20.0, min(100.0, value))
+
+
 def compute_led_count(cfg):
     pts = [
         cfg["top"][0], cfg["top"][1],
@@ -76,7 +85,7 @@ class NanoleafUSB:
         self.dev = None
         self.lock = threading.Lock()
         self.led_count = led_count
-        self.max_total_brightness = 85.0
+        self.brightness = 85.0
         self.adaptive_guard = True
         self.adaptive_cap = 100.0
         self.brownout_trips = 0
@@ -91,8 +100,8 @@ class NanoleafUSB:
     @property
     def effective_brightness_limit(self):
         if self.adaptive_guard:
-            return min(self.max_total_brightness, self.adaptive_cap)
-        return self.max_total_brightness
+            return min(self.brightness, self.adaptive_cap)
+        return self.brightness
 
     @property
     def rgb_bytes(self):
@@ -100,9 +109,6 @@ class NanoleafUSB:
 
     def update_led_count(self, count):
         self.led_count = max(1, int(count))
-
-    def set_max_total_brightness(self, value):
-        self.max_total_brightness = max(20.0, min(100.0, float(value)))
 
     def set_adaptive_guard(self, enabled):
         self.adaptive_guard = bool(enabled)
@@ -159,27 +165,19 @@ class NanoleafUSB:
             packets.append(packet.ljust(USB_PACKET_SIZE + 1, b"\x00"))
         return packets
 
-    def limit_total_brightness(self, rgb):
-        if not rgb:
-            return rgb
-        limit = max(0.10, min(1.0, self.effective_brightness_limit / 100.0))
-        max_total = self.rgb_bytes * 255.0 * limit
-        total = sum(rgb)
-        self.last_load_ratio = total / max(1.0, self.rgb_bytes * 255.0)
-        if total <= max_total or total <= 0:
-            return rgb
-        scale = max_total / total
-        self.last_load_ratio = (total * scale) / max(1.0, self.rgb_bytes * 255.0)
-        return bytes(int(v * scale) for v in rgb)
-
     def send_rgb(self, rgb):
-        rgb = self.limit_total_brightness(rgb)
-        max_val = 230
+        # Set brightness even for frames whose load never reaches the USB cap.
+        rgb = bytes(int(min(value, 230) * self.brightness / 100.0) for value in rgb)
+        full_load = self.rgb_bytes * 255.0
+        total = sum(rgb)
+        max_total = full_load * self.adaptive_cap / 100.0
+        if self.adaptive_guard and total > max_total:
+            rgb = bytes(int(value * max_total / total) for value in rgb)
+        self.last_load_ratio = sum(rgb) / full_load
+
         swapped = bytearray()
         for i in range(0, len(rgb), 3):
-            r = min(rgb[i], max_val)
-            g = min(rgb[i + 1], max_val)
-            b = min(rgb[i + 2], max_val)
+            r, g, b = rgb[i:i + 3]
             swapped.extend((g, r, b))  # GRB order
 
         message = self.make_rgb_message(bytes(swapped))
@@ -187,7 +185,7 @@ class NanoleafUSB:
 
         with self.lock:
             if not self.ensure_open():
-                return
+                return rgb
             for packet in packets:
                 try:
                     res = self.dev.write(packet)
@@ -207,7 +205,8 @@ class NanoleafUSB:
                             flush=True,
                         )
                     self.close()
-                    return
+                    break
+        return rgb
 
 
 class X11ScreenSampler:
@@ -503,6 +502,10 @@ class NanoleafDaemon:
                 print(f"[NANOLEAF] Config load error: {e}", flush=True)
         else:
             self.save_config(cfg)
+        try:
+            cfg["max_brightness"] = clamp_brightness(cfg["max_brightness"])
+        except (TypeError, ValueError):
+            cfg["max_brightness"] = DEFAULT_CONFIG["max_brightness"]
         return cfg
 
     def save_config(self, cfg=None):
@@ -516,9 +519,51 @@ class NanoleafDaemon:
     def apply_config_to_workers(self):
         self.led_count = compute_led_count(self.cfg)
         self.device.update_led_count(self.led_count)
-        self.device.set_max_total_brightness(self.cfg["max_brightness"])
+        self.device.brightness = clamp_brightness(self.cfg["max_brightness"])
         self.device.set_adaptive_guard(self.cfg.get("adaptive_guard", True))
         self.sampler.apply_config(self.cfg)
+
+    def control_state(self):
+        return {
+            "ok": True,
+            "connected": self.device.is_connected,
+            "effective_cap": round(self.device.effective_brightness_limit, 1),
+            "config": self.cfg.copy(),
+        }
+
+    def apply_command(self, cmd, request):
+        if cmd == "reset_brownout":
+            self.device.reset_adaptive_cap()
+            return self.control_state()
+
+        updated = self.cfg.copy()
+        if cmd == "update":
+            updated.update(request.get("patch", {}))
+        elif cmd == "adjust_brightness":
+            updated["max_brightness"] += float(request["step"])
+        elif cmd == "toggle_lights":
+            updated["mode"] = updated.get("resume_mode", "mirror") if updated["mode"] == "off" else "off"
+        elif cmd == "reset_defaults":
+            updated = json.loads(json.dumps(DEFAULT_CONFIG))
+
+        updated["max_brightness"] = clamp_brightness(updated["max_brightness"])
+        if updated["mode"] == "off" and self.cfg["mode"] != "off":
+            updated["resume_mode"] = self.cfg["mode"]
+        if updated != self.cfg or cmd == "reset_defaults":
+            previous = self.cfg
+            previous_cap = self.device.adaptive_cap
+            self.cfg = updated
+            try:
+                self.apply_config_to_workers()
+                self.save_config()
+            except Exception:
+                self.cfg = previous
+                self.apply_config_to_workers()
+                self.device.adaptive_cap = previous_cap
+                raise
+        if cmd == "reset_defaults":
+            self.device.reset_adaptive_cap()
+        return self.control_state()
 
     def apply_color_tones(self, rgb):
         r_gain = float(self.cfg["rgb_r"]) / 100.0
@@ -598,33 +643,25 @@ class NanoleafDaemon:
 
             if cmd == "get_status":
                 self.gui_watch_until = monotonic() + 2.5
-                leds = [
-                    [self.last_led_rgb[i], self.last_led_rgb[i + 1], self.last_led_rgb[i + 2]]
-                    for i in range(0, len(self.last_led_rgb), 3)
-                ]
+                rgb = self.last_led_rgb
                 resp = {
-                    "ok": True,
-                    "connected": self.device.is_connected,
+                    **self.control_state(),
                     "last_error": self.device.last_error,
                     "fps": round(self.sampler.measured_fps, 1),
-                    "effective_cap": round(self.device.effective_brightness_limit, 1),
                     "adaptive_cap": round(self.device.adaptive_cap, 1),
                     "brownout_trips": self.device.brownout_trips,
                     "load_pct": round(self.device.last_load_ratio * 100.0, 1),
                     "led_count": self.led_count,
-                    "leds": leds,
-                    "config": self.cfg,
+                    "leds": [list(rgb[i:i + 3]) for i in range(0, len(rgb), 3)],
                 }
-            elif cmd == "update":
-                patch = req.get("patch", {})
-                self.cmd_queue.put(("update", patch))
-                resp = {"ok": True}
-            elif cmd == "reset_brownout":
-                self.cmd_queue.put(("reset_brownout", None))
-                resp = {"ok": True}
-            elif cmd == "reset_defaults":
-                self.cmd_queue.put(("reset_defaults", None))
-                resp = {"ok": True}
+            elif cmd in ("update", "adjust_brightness", "toggle_lights", "reset_brownout", "reset_defaults"):
+                result = Future()
+                self.cmd_queue.put((cmd, req, result))
+                try:
+                    resp = result.result(timeout=0.45)
+                except CommandTimeout:
+                    result.cancel()
+                    resp = {"ok": False, "error": "Lighting command timed out"}
             else:
                 resp = {"ok": False, "error": "Unknown command"}
 
@@ -646,56 +683,45 @@ class NanoleafDaemon:
         while self.running:
             while True:
                 try:
-                    kind, payload = self.cmd_queue.get_nowait()
-                    if kind == "update":
-                        self.cfg.update(payload)
-                        self.apply_config_to_workers()
-                        self.save_config()
-                    elif kind == "reset_brownout":
-                        self.device.reset_adaptive_cap()
-                    elif kind == "reset_defaults":
-                        self.cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-                        self.device.reset_adaptive_cap()
-                        self.apply_config_to_workers()
-                        self.save_config()
+                    cmd, request, result = self.cmd_queue.get_nowait()
                 except Empty:
                     break
+                if result.set_running_or_notify_cancel():
+                    try:
+                        result.set_result(self.apply_command(cmd, request))
+                    except Exception as e:
+                        result.set_exception(e)
 
             now = monotonic()
             mode = self.cfg.get("mode", "mirror")
 
             if mode == "off":
                 rgb = bytes([0] * (self.led_count * 3))
-                self.last_led_rgb = rgb
-                self.device.send_rgb(rgb)
+                self.last_led_rgb = self.device.send_rgb(rgb)
                 time.sleep(0.08)
 
             elif mode == "static":
                 col = tuple(int(max(0, min(255, c))) for c in self.cfg.get("static_color", [255, 145, 45]))
                 rgb = self.apply_color_tones(bytes(col) * self.led_count)
-                self.last_led_rgb = rgb
-                self.device.send_rgb(rgb)
+                self.last_led_rgb = self.device.send_rgb(rgb)
                 time.sleep(0.05)
 
             elif mode == "config_test":
                 rgb = self.generate_mapping_test_colors()
-                self.last_led_rgb = rgb
-                self.device.send_rgb(rgb)
+                self.last_led_rgb = self.device.send_rgb(rgb)
                 time.sleep(0.05)
 
             elif mode == "chase":
                 if now >= next_frame:
                     rgb = self.generate_chase_color()
-                    self.last_led_rgb = rgb
-                    self.device.send_rgb(rgb)
+                    self.last_led_rgb = self.device.send_rgb(rgb)
                     self.chase_index = (self.chase_index + 1) % self.led_count
                     next_frame = now + 0.08
 
             else:  # mirror
                 if now >= next_frame:
                     rgb = self.apply_color_tones(self.sampler.capture())
-                    self.last_led_rgb = rgb
-                    self.device.send_rgb(rgb)
+                    self.last_led_rgb = self.device.send_rgb(rgb)
 
                     if now < self.gui_watch_until and (now - self.last_preview_write) >= 0.12:
                         if self.sampler.last_preview_img is not None:
@@ -728,6 +754,7 @@ import struct
 import subprocess
 import sys
 import tkinter as tk
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -936,6 +963,7 @@ class NanoleafStudioApp(tk.Tk):
         self.pending_status = self.worker.submit(self.service.status, True)
         self.start_requested = True
         self.pending_change = None
+        self.brightness_steps = deque()
         self.command = {}
         self.next_poll = 0.0
         self.tick_id = None
@@ -1011,6 +1039,12 @@ class NanoleafStudioApp(tk.Tk):
     def set_config(self, **patch):
         self.send("update", patch=patch)
 
+    def adjust_brightness(self, step):
+        if self.pending_change is not None:
+            self.brightness_steps.append(step)
+        else:
+            self.send("adjust_brightness", step=step)
+
     def set_color(self, color):
         self.set_config(mode="static", static_color=list(color))
 
@@ -1025,6 +1059,9 @@ class NanoleafStudioApp(tk.Tk):
         value = self.cfg[key]
 
         def adjust(direction):
+            if key == "max_brightness":
+                self.adjust_brightness(direction * step)
+                return
             updated = round(max(low, min(high, value + direction * step)), 2)
             if updated != value:
                 self.set_config(**{key: updated})
@@ -1069,7 +1106,7 @@ class NanoleafStudioApp(tk.Tk):
             return [
                 self.link("mode", "Choose screen mirroring, static light, test patterns, or standby.",
                           MODES.get(mode, ("—",))[0]),
-                self.link("power", "Set the brightness limit and protect against USB power drops.",
+                self.link("power", "Adjust brightness and protect against USB power drops.",
                           f"{brightness:.0f}%" if brightness is not None else "—"),
                 self.link("color", "Choose a preset, mix a color, or tune screen mirroring."),
                 self.link("capture", "Tune screen sampling, letterbox detection, and LED zones."),
@@ -1080,9 +1117,14 @@ class NanoleafStudioApp(tk.Tk):
             return [Row(label, "Active" if mode == key else "", detail,
                         partial(self.set_config, mode=key)) for key, (label, detail) in MODES.items()]
         if self.page == "power":
+            detail = "Adjust the lightstrip’s output in all lighting modes."
+            cap = self.status.get("effective_cap", 100)
+            if mode == "off":
+                detail = "Save the brightness to use when the lights turn on."
+            elif cap < self.cfg.get("max_brightness", 0):
+                detail += f" The USB power guard limits total output to {cap:g}%."
             return [
-                self.slider("max_brightness", "Brightness limit", 20, 100, 5, "{:.0f}%",
-                            "Cap the lightstrip’s total output and USB load."),
+                self.slider("max_brightness", "Brightness", 20, 100, 5, "{:.0f}%", detail),
                 self.toggle("adaptive_guard", "Adaptive power guard",
                             "Reduce the power ceiling if the strip disconnects under heavy load."),
                 Row("Reset adaptive ceiling", detail="Clear the current guard limit and trip count.",
@@ -1205,22 +1247,26 @@ class NanoleafStudioApp(tk.Tk):
         if self.pending_change is not None and self.pending_change.done():
             result = self.pending_change.result()
             self.pending_change = None
-            # The existing daemon queues writes before acknowledging them. Give
-            # it a frame to apply the change before requesting another snapshot.
             self.next_poll = monotonic() + .30
             repaint = True
             if result.get("ok"):
                 command = self.command["cmd"]
-                if command == "update":
+                if "config" in result:
+                    self.cfg = result["config"].copy()
+                    self.status.update(config=result["config"], effective_cap=result["effective_cap"])
+                elif command == "update":
                     self.cfg.update(self.command["patch"])
-                elif command == "reset_defaults":
+                if command == "reset_defaults":
                     self.cfg.clear()
                     if self.page == "reset":
                         self.back()
                     self.notice = "Default settings requested."
                 elif command == "reset_brownout":
                     self.notice = "Adaptive ceiling reset requested."
+                if self.brightness_steps:
+                    self.adjust_brightness(self.brightness_steps.popleft())
             else:
+                self.brightness_steps.clear()
                 self.notice = result["error"]
         if repaint:
             self.render()

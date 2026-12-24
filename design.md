@@ -45,8 +45,10 @@ updates the `[Background]` settings in the TV user's
 `~/.config/flex-launcher/config.ini`. Flex reloads
 on exit from Audio & UI after a successful save.
 
-The CEC bridge translates remote actions to X11 keys. Back is Backspace in
-Flex (`:back`) and Escape elsewhere; Home closes the active window. The
+The CEC bridge translates remote actions to X11 keys. Incoming hold frames
+repeat arrows, channel/page keys and volume; actions such as OK and Green
+are sent once. Back is Backspace in Flex (`:back`) and Escape elsewhere;
+Home closes the active window.
 The topmost side panel toggles with Green and is also available from Flex. It
 provides Nanoleaf Deck, media playback metadata/controls, and app
 hide/restore/restart. The top-centered Now Playing card appears only while
@@ -62,6 +64,8 @@ display as `N/A`.
 
 The TV session runs `/usr/local/lib/tv_audio.py`. It exposes a stereo PipeWire
 filter sink (`tv.equalizer`) with low and high shelves routed to a real output.
+Bass spans −18 to +12 dB; treble remains −12 to +6 dB. An input gain stage
+reserves headroom when a shelf is boosted.
 The selected output and bass/treble gains are saved in the TV user's
 `~/.config/flex-launcher/sound.json`. Audio & UI exposes both tone controls;
 the side panel adjusts the same bass setting. The audio screen also uses `pactl` for
@@ -99,6 +103,11 @@ YouTube, and Fladder are hide-only. Full provisioning preserves optional apps.
   over D-Bus; a user opens a 90-second pairable/discoverable window and approves
   matching codes. Finish, cancel, expiry, and screen exit end pairing. WirePlumber
   does not take over Bluetooth endpoints when the BlueALSA receiver is enabled.
+- **Phone audio:** the Bluetooth shortcut and Audio & UI open the same screen.
+  Its Wi-Fi receiver runs Shairport Sync under the X11 session, with an explicit
+  on/off control and playback status. ALSA's Pulse plugin routes AirPlay into
+  the session's PipeWire/PulseAudio server. The session stops its receiver on
+  exit; an existing system Shairport service is left alone.
 - **VLC:** installed only when selected in the catalog.
 - **Photos:** fullscreen slideshow from a selected local folder; removable USB
   media must already be mounted.
@@ -144,10 +153,10 @@ detection.
 
 Tagged builds derive their version from the `v...` tag. The publish workflow
 creates `install.sh` and its SHA-256 checksum; suffixed tags such as
-`v0.2.0-rc1` publish prereleases. The local builder uses the nearest tag or
+`v1.0.0-rc1` publish prereleases. The local builder uses the nearest tag or
 `0.0.0-dev`, unless a version is supplied. The nightly workflow runs on pushes
 to `master`, daily, and on demand; it retargets the fixed `nightly` tag and
-replaces its release assets. No stable release has been published yet.
+replaces its release assets.
 Stable uses GitHub's latest stable release endpoint and does not fall back to
 nightly. Explicit `--pre-release` checks and updates select versioned GitHub
 prereleases only; `--nightly` selects only the rolling `nightly` release, as

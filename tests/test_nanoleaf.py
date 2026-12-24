@@ -3,6 +3,7 @@ import copy
 import json
 import os
 import re
+import socket
 import socketserver
 import struct
 import subprocess
@@ -58,6 +59,12 @@ class LightingRequest(socketserver.StreamRequestHandler):
                 response = {"ok": False, "error": "secret-value from daemon"}
             elif command == "update":
                 service.config.update(request["patch"])
+            elif command == "adjust_brightness":
+                value = service.config["max_brightness"] + request["step"]
+                service.config["max_brightness"] = max(20, min(100, value))
+                response.update(config=service.config.copy(),
+                                effective_cap=min(85, service.config["max_brightness"]),
+                                connected=service.connected)
             elif command == "reset_defaults":
                 service.config = copy.deepcopy(DEFAULTS)
         self.wfile.write((json.dumps(response) + "\n").encode())
@@ -91,6 +98,17 @@ class NanoleafTestCase(unittest.TestCase):
 
 
 class ServiceTests(NanoleafTestCase):
+    def test_overlay_brightness_adjusts_the_daemons_current_setting(self):
+        service = self.start_service()
+        overlay = load_program("control-overlay", "tv-overlay.py", "light_overlay_test")
+        overlay.NANOLEAF_SOCKET = Path(service.server_address)
+        lights = overlay.LightControls()
+        self.assertEqual(lights.read(), (True, "mirror", 85, 85))
+        with service.state_lock:
+            service.config.update(mode="static", max_brightness=90)
+        self.assertEqual(lights.adjust(5), ((True, "static", 95, 85), ""))
+        self.assertEqual(lights.adjust(5), ((True, "static", 100, 85), ""))
+
     def test_existing_protocol_and_private_errors(self):
         service = self.start_service()
         self.assertEqual(self.ui.LightingService().status()["config"], DEFAULTS)
@@ -133,6 +151,78 @@ class ServiceTests(NanoleafTestCase):
         os.utime(original, None)
         image_path.symlink_to(original)
         self.assertIsNone(self.ui.load_preview())
+
+
+class DaemonBrightnessTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(sys.modules, {"hid": types.ModuleType("hid"),
+                                                   "mss": types.ModuleType("mss")}))
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.program = load_program("nanoleaf", "nanoleaf-daemon", "brightness_daemon_test")
+        self.program.CONFIG_DIR = directory
+        self.program.CONFIG_FILE = str(Path(directory) / "config.json")
+
+    def test_dim_and_saturated_colors_scale_in_the_actual_hid_frame(self):
+        strip = self.program.NanoleafUSB(2)
+        strip.dev = Mock()
+        strip.dev.write.return_value = 65
+        original = bytes((0, 40, 100, 255, 0, 0))
+        strip.brightness = 100
+        self.assertEqual(strip.send_rgb(original), bytes((0, 40, 100, 230, 0, 0)))
+        strip.brightness = 50
+        self.assertEqual(strip.send_rgb(original), bytes((0, 20, 50, 115, 0, 0)))
+        report = strip.dev.write.call_args.args[0]
+        self.assertEqual(report[4:10], bytes((20, 0, 50, 0, 115, 0)))
+
+    def test_adaptive_ceiling_caps_total_load_and_black_stays_black(self):
+        strip = self.program.NanoleafUSB(2)
+        strip.dev = Mock()
+        strip.dev.write.return_value = 65
+        strip.brightness, strip.adaptive_cap = 90, 45
+        self.assertEqual(strip.send_rgb(bytes([255] * 6)), bytes([114] * 6))
+        self.assertLessEqual(strip.last_load_ratio, .45)
+        self.assertEqual(strip.send_rgb(bytes([60] * 6)), bytes([54] * 6))
+        strip.set_adaptive_guard(False)
+        self.assertEqual(strip.send_rgb(bytes([255] * 6)), bytes([207] * 6))
+        self.assertEqual(strip.send_rgb(bytes(6)), bytes(6))
+        self.assertEqual(strip.last_load_ratio, 0)
+
+    def test_static_standby_and_relative_commands_acknowledge_applied_settings(self):
+        daemon = self.program.NanoleafDaemon()
+        daemon.device.dev = Mock()
+        daemon.device.dev.write.return_value = 65
+        with patch.object(daemon, "start_ipc_server"):
+            thread = threading.Thread(target=daemon.run)
+            thread.start()
+            self.addCleanup(thread.join)
+            self.addCleanup(setattr, daemon, "running", False)
+
+            def request(cmd, **fields):
+                client, server = socket.socketpair()
+                with client:
+                    client.sendall((json.dumps({"cmd": cmd, **fields}) + "\n").encode())
+                    daemon.handle_client(server)
+                    return json.loads(client.recv(65536))
+
+            def led_output_is(color):
+                deadline = monotonic() + 1
+                while monotonic() < deadline:
+                    if request("get_status")["leds"][0] == color:
+                        return True
+                    sleep(.005)
+                return False
+
+            request("update", patch={"mode": "static", "static_color": [0, 100, 40]})
+            self.assertTrue(led_output_is([0, 85, 34]))
+            self.assertEqual(request("adjust_brightness", step=-5)["config"]["max_brightness"], 80)
+            self.assertEqual(request("adjust_brightness", step=-5)["config"]["max_brightness"], 75)
+            self.assertTrue(led_output_is([0, 75, 30]))
+            self.assertEqual(request("toggle_lights")["config"]["mode"], "off")
+            self.assertEqual(request("adjust_brightness", step=-5)["config"]["mode"], "off")
+            self.assertTrue(led_output_is([0, 0, 0]))
+            self.assertEqual(request("toggle_lights")["config"]["mode"], "static")
+            self.assertTrue(led_output_is([0, 70, 28]))
+            self.assertEqual(json.loads(Path(self.program.CONFIG_FILE).read_text())["max_brightness"], 70)
 
 
 @unittest.skipUnless(os.environ.get("TV_TEST_NANOLEAF_TK") and os.environ.get("DISPLAY"),
@@ -179,6 +269,17 @@ class StudioTests(NanoleafTestCase):
                 return
             self.keys("Down")
         self.fail(f"Missing visible row {label!r} in {self.app.page}")
+
+    def test_rapid_brightness_steps_accumulate_without_waiting_for_each_response(self):
+        self.app.open_page("power")
+        for step in (1, 1, 1, 1, -1):
+            self.app.adjust(step)
+        self.until(lambda: self.app.pending_change is None and not self.app.brightness_steps)
+        self.assertEqual(self.app.cfg["max_brightness"], 95)
+        with self.service.state_lock:
+            self.assertEqual(self.service.config["max_brightness"], 95)
+            self.assertEqual([request["step"] for request in self.service.requests
+                              if request["cmd"] == "adjust_brightness"], [5, 5, 5, 5, -5])
 
     def test_mode_power_mapping_and_reset_use_dpad_and_daemon(self):
         self.assertIsInstance(self.app.deck, self.surface.Deck)

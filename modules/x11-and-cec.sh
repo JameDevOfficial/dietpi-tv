@@ -28,7 +28,10 @@ cat > /usr/local/bin/cec-x11-bridge.py << 'PYEOF'
 import os
 import re
 import subprocess
+import sys
 import time
+
+sys.path.insert(0, "/usr/local/lib")
 
 KEYMAP = {
     "00": "Return",          # Select / OK
@@ -54,8 +57,21 @@ KEYMAP = {
     "4c": "Prior",           # Backward / Prev
 }
 
-PRESS_RE = re.compile(r">>\s*[0-9a-fA-F]{2}:44:([0-9a-fA-F]{2})")
-RELEASE_RE = re.compile(r">>\s*[0-9a-fA-F]{2}:45")
+VOLUME_STEPS = {"41": 5, "42": -5, "43": None}  # None toggles mute
+PULSE_VOLUME_NORMAL = 65536  # Raw PulseAudio channel level at 100%.
+REPEAT_KEYS = {"01", "02", "03", "04", "30", "31", "41", "42"}
+REPEAT_DELAY_MS = 350
+REPEAT_INTERVAL_MS = 120
+KEY_TIMEOUT_MS = 650
+LONG_BACK_MS = 1200
+
+# libCEC reports incoming traffic as ">>" and uses millisecond timestamps.
+# 44 carries a UI command (and optional operands); 45 has no operands.
+KEY_FRAME_RE = re.compile(
+    r"^TRAFFIC:\s*\[\s*(\d+)\]\s*>>\s*([0-9a-f]{2}):"
+    r"(?:44:([0-9a-f]{2})(?::[0-9a-f]{2})*|45)\s*$",
+    re.IGNORECASE,
+)
 
 def get_active_window_name():
     try:
@@ -87,7 +103,32 @@ def activate_window(window_id):
     except (OSError, subprocess.TimeoutExpired):
         return False
 
+def adjust_volume(step):
+    import tv_audio
+
+    sink = tv_audio.volume_sink()
+    if step is None:
+        tv_audio.run("pactl", "set-sink-mute", sink, "toggle")
+        return
+
+    volume = tv_audio.run("pactl", "get-sink-volume", sink)
+    channels = [int(value) for value in re.findall(r":\s*(\d+)\s*/", volume)]
+    if not channels:
+        return
+    loudest = max(channels)
+    adjustment = round(PULSE_VOLUME_NORMAL * step / 100)
+    target = max(0, min(PULSE_VOLUME_NORMAL, loudest + adjustment))
+    if target == loudest:
+        return
+    # Scale both sides by the same factor to retain the speaker balance.
+    levels = [round(target * level / loudest) if loudest else target for level in channels]
+    tv_audio.run("pactl", "set-sink-volume", sink, *(str(level) for level in levels))
+
 def send_key(code):
+    if code in VOLUME_STEPS:
+        adjust_volume(VOLUME_STEPS[code])
+        return
+
     key = KEYMAP.get(code)
     if int(code, 16) & 0xF0 == 0x70:
         try:
@@ -127,11 +168,44 @@ def send_key(code):
             key = "BackSpace"
         subprocess.run(["xdotool", "key", "--clearmodifiers", key], check=False)
 
+def key_actions(lines):
+    held = {}
+    for line in lines:
+        frame = KEY_FRAME_RE.match(line)
+        if not frame:
+            continue
+        timestamp, address, code = frame.groups()
+        now = int(timestamp)
+        address = address.lower()
+        last_code, started, seen, next_repeat = held.get(address, (None, now, now, now))
+        # A missing release must not suppress the next tap or make a late
+        # release count as long Back.
+        active = last_code is not None and 0 <= now - seen < KEY_TIMEOUT_MS
+
+        if code is None:
+            held.pop(address, None)
+            if active and last_code == "0d" and now - started >= LONG_BACK_MS:
+                yield "09"
+            continue
+
+        code = code.lower()
+        if not active or code != last_code:
+            held[address] = (code, now, now, now + REPEAT_DELAY_MS)
+            yield code
+            continue
+
+        repeat = code in REPEAT_KEYS and now >= next_repeat
+        if repeat:
+            next_repeat = now + REPEAT_INTERVAL_MS
+        held[address] = (code, started, now, next_repeat)
+        # Each repeat is backed by an incoming 44 frame. Silence, a release,
+        # or disconnect cannot leave an action repeating or an X11 key held.
+        if repeat:
+            yield code
+
+
 def main():
     os.environ.setdefault("DISPLAY", ":0")
-    last_key = None
-    press_time = 0.0
-
     while True:
         proc = subprocess.Popen(
             ["cec-client", "-t", "p", "-d", "8"],
@@ -141,21 +215,8 @@ def main():
             bufsize=1,
         )
         assert proc.stdout is not None
-        for line in proc.stdout:
-            m_press = PRESS_RE.search(line)
-            if m_press:
-                code = m_press.group(1).lower()
-                if code != last_key:
-                    last_key = code
-                    press_time = time.monotonic()
-                    send_key(code)
-                continue
-
-            if RELEASE_RE.search(line):
-                if last_key == "0d" and (time.monotonic() - press_time) >= 1.2:
-                    send_key("09")
-                last_key = None
-                press_time = 0.0
+        for code in key_actions(proc.stdout):
+            send_key(code)
 
         proc.wait()
         time.sleep(2)

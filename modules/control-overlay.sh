@@ -217,10 +217,14 @@ def nanoleaf_request(payload):
             return {}
 
     for _ in range(5):
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(0.5)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(0.6)
+            try:
                 client.connect(str(NANOLEAF_SOCKET))
+            except OSError:
+                time.sleep(0.1)
+                continue
+            try:
                 client.sendall((json.dumps(payload) + "\n").encode())
                 response = b""
                 while b"\n" not in response and len(response) < 65536:
@@ -229,8 +233,9 @@ def nanoleaf_request(payload):
                         break
                     response += chunk
                 return json.loads(response.decode().splitlines()[0]) if response else {}
-        except (OSError, ValueError, IndexError):
-            time.sleep(0.1)
+            except (OSError, ValueError, IndexError):
+                # The daemon may already have applied a relative adjustment.
+                return {}
     return {}
 
 
@@ -756,34 +761,34 @@ class AudioControls:
 class LightControls:
     def __init__(self):
         self.connected, self.mode, self.brightness = False, "unknown", 0
+        self.effective_cap = 0
 
     def state(self):
-        return self.connected, self.mode, self.brightness
+        return self.connected, self.mode, self.brightness, self.effective_cap
 
-    def read(self):
-        response = nanoleaf_request({"cmd": "get_status"})
+    def apply(self, response):
         self.connected = bool(response.get("ok") and response.get("connected"))
         config = response.get("config") or {}
         self.mode = str(config.get("mode", "unknown"))
         try:
-            self.brightness = int(float(config.get("max_brightness", 0)))
-        except (TypeError, ValueError, OverflowError):
+            self.brightness = float(config.get("max_brightness", 0))
+            self.effective_cap = float(response.get("effective_cap", self.brightness))
+        except (TypeError, ValueError):
             self.brightness = 0
+            self.effective_cap = 0
         return self.state()
+
+    def read(self):
+        return self.apply(nanoleaf_request({"cmd": "get_status"}))
 
     def adjust(self, step):
         if not self.connected:
             return self.state(), "Nanoleaf controller is not connected"
-        if step is None:
-            patch = {"mode": "mirror" if self.mode == "off" else "off"}
-        else:
-            patch = {"max_brightness": max(20, min(100, self.brightness + step))}
-        response = nanoleaf_request({"cmd": "update", "patch": patch})
+        command = {"cmd": "toggle_lights"} if step is None else {"cmd": "adjust_brightness", "step": step}
+        response = nanoleaf_request(command)
         if not response.get("ok"):
             return self.state(), "Could not update lights"
-        self.mode = patch.get("mode", self.mode)
-        self.brightness = patch.get("max_brightness", self.brightness)
-        return self.state(), ""
+        return self.apply(response), ""
 
 
 class MediaCard:
@@ -961,6 +966,7 @@ class ControlOverlay(tk.Tk):
         self.muted = False
         self.led_mode = "unknown"
         self.led_brightness = 0
+        self.led_effective_cap = 0
         self.led_connected = False
         self.control_index = 0
         self.closing = False
@@ -1713,7 +1719,7 @@ class ControlOverlay(tk.Tk):
 
     def apply_lights(self, state):
         if state is not None:
-            self.led_connected, self.led_mode, self.led_brightness = state
+            self.led_connected, self.led_mode, self.led_brightness, self.led_effective_cap = state
             self.update_control_labels()
 
     def refresh_controls(self):
@@ -1762,10 +1768,15 @@ class ControlOverlay(tk.Tk):
             return
         volume = "—" if self.volume is None else f"{self.volume}%"
         bass = "—" if self.bass is None else f"{self.bass:+d} dB"
+        lights = f"{self.led_brightness:g}%"
+        if self.led_mode == "off":
+            lights = f"Off · {lights}"
+        elif self.led_effective_cap < self.led_brightness:
+            lights += f" · {self.led_effective_cap:g}% cap"
         rows = [
             ("◖  Volume", "Muted" if self.muted else volume, None if self.volume is None else self.volume/100),
-            ("♪  Bass", bass, None if self.bass is None else (self.bass+12)/18),
-            ("✦  Lights", f"{self.led_brightness}%" if self.led_mode != "off" else "Off", self.led_brightness/100)
+            ("♪  Bass", bass, None if self.bass is None else tv_audio.tone_fraction("bass", self.bass)),
+            ("✦  Lights", lights, self.led_brightness/100)
             if self.led_connected else ("✦  Lights", "Offline"),
             ("↗  Zoom", "−    /    +"), ("⌨  Keyboard", "›"), ("⚙  Sound settings", "›"),
             ("◧  Hide app", "›"), ("↻  Restart app", "›"),

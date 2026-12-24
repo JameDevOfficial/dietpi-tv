@@ -276,7 +276,7 @@ class TkRuntimeTests(unittest.TestCase):
     def test_overlay_keyboard_navigation_and_compact_layout(self):
         overlay = self.load_python("control-overlay", "tv-overlay.py", "test_overlay_runtime")
         replies = {
-            ("xdotool", "getactivewindow"): "123",
+            ("xprop", "-root", "_NET_ACTIVE_WINDOW"): "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x7b",
             ("pactl", "get-sink-volume", "@DEFAULT_SINK@"): "Volume: 27525 / 42% / -22.60 dB",
             ("pactl", "get-sink-mute", "@DEFAULT_SINK@"): "Mute: no",
         }
@@ -297,6 +297,7 @@ class TkRuntimeTests(unittest.TestCase):
         self.assert_deck_layout(window.deck)
         self.assertIn("Quick Controls", dict(self.text_items(window.deck)))
         self.wait_for(window, lambda: window.volume == 42, "initial volume")
+        self.wait_for(window, lambda: window.target_window == 123, "active app window")
         self.key(window, "Right")
         self.wait_for(window, lambda: window.volume == 47, "volume adjustment")
         overlay.command.assert_any_call(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "47%"])
