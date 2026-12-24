@@ -6,14 +6,15 @@ The owner supplies state and visibility; this module deliberately starts no
 poller and does not decide when Flex is foregrounded.
 """
 import json
-import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import re
+import io
 import subprocess
 import tkinter as tk
+from PIL import Image, ImageTk
 
 
-def _command(args, timeout=0.7):
+def _command(args, timeout=0.25):
     try:
         result = subprocess.run(args, check=True, capture_output=True, text=True,
                                 timeout=timeout)
@@ -65,22 +66,74 @@ def _bluetooth_connected():
     return False
 
 
-def _muted():
+def _audio_state():
+    """Return (muted, percent) from one query of the routed physical sink."""
     try:
         import tv_audio
         sink = tv_audio.volume_sink()
-        if not sink:
+        output = _command(["pactl", "-f", "json", "list", "sinks"], timeout=0.8)
+        sinks = json.loads(output)
+        if not isinstance(sinks, list):
             return None
-        value = _command(["pactl", "get-sink-mute", sink], timeout=0.8)
-        match = re.search(r"\b(yes|no)\s*$", value, re.IGNORECASE)
-        return match.group(1).lower() == "yes" if match else None
+        if not sink or sink == "@DEFAULT_SINK@":
+            sink = _command(["pactl", "get-default-sink"], timeout=0.3)
+        target = next((item for item in sinks if item.get("name") == sink), None)
+        if not target:
+            return None
+        channels = target.get("volume", {})
+        values = [v.get("value_percent") for v in channels.values()
+                  if isinstance(v, dict) and v.get("value_percent") is not None]
+        if not values:
+            return None
+        percentages = []
+        for value in values:
+            try:
+                percentages.append(float(str(value).rstrip("%")))
+            except (TypeError, ValueError):
+                continue
+        if not percentages:
+            return None
+        return bool(target.get("mute", False)), round(sum(percentages) / len(percentages))
     except (ImportError, OSError, subprocess.SubprocessError, AttributeError):
+        return None
+    except (ValueError, TypeError):
         return None
 
 
+_ICON_PATHS = {
+    ("network", "ethernet"): "status/24/network-wired.svg",
+    ("network", "wifi"): "status/24/network-wireless-100.svg",
+    ("bluetooth", ""): "preferences/24/preferences-system-bluetooth-activated-symbolic.svg",
+    ("audio", "muted"): "status/24/audio-volume-muted.svg",
+    ("audio", "zero"): "status/24/audio-volume-muted.svg",
+    ("audio", "sound-1"): "status/24/audio-volume-low.svg",
+    ("audio", "sound-2"): "status/24/audio-volume-medium.svg",
+    ("audio", "sound-3"): "status/24/audio-volume-high.svg",
+}
+
+
+def _icon_image(kind, state, size):
+    """Load a Breeze SVG as a white, alpha-masked Tk image."""
+    relative = _ICON_PATHS[(kind, state)]
+    path = Path("/usr/share/icons/breeze") / relative
+    result = subprocess.run(
+        ["rsvg-convert", "-w", str(size), "-h", str(size), str(path)],
+        check=True, capture_output=True, timeout=2,
+    )
+    alpha = Image.open(io.BytesIO(result.stdout)).convert("RGBA").getchannel("A")
+    image = Image.new("RGBA", alpha.size, "#ffffff")
+    image.putalpha(alpha)
+    return image, alpha
+
+
 def read_status():
-    """Return (network, bluetooth_connected, muted); audio may be unavailable."""
-    return _network(), _bluetooth_connected(), _muted()
+    """Return (network, bluetooth_connected, (muted, percent)); audio may be unavailable."""
+    # Independent probes must not add their timeouts together on first display.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        network = pool.submit(_network)
+        bluetooth = pool.submit(_bluetooth_connected)
+        audio = pool.submit(_audio_state)
+        return network.result(), bluetooth.result(), audio.result()
 
 
 class LauncherStatus:
@@ -90,19 +143,21 @@ class LauncherStatus:
     chosen from the measured Flex clock bounds on the target display.
     """
 
-    def __init__(self, parent, x=0, y=0, size=22, gap=9,
-                 background="#241719", shape=None):
+    def __init__(self, parent, x=0, y=0, size=30, gap=8,
+                 background="#000000", shape=None):
         self.parent = parent
         self.size = size
         self.gap = gap
         self.shape = shape
-        self._states = ("", False, None, "#ffc796")
+        self._states = ("", False, None, "#ffffff")
         self._drawn = None
         self._ready = False
         self._ready_size = None
         self._visible_width = 12
         self._display = None
         self._shown = False
+        self._icon_cache = {}
+        self._icon_masks = []
         self._x, self._y = int(x), int(y)
         self.window = tk.Toplevel(parent)
         self.window.withdraw()
@@ -111,10 +166,10 @@ class LauncherStatus:
         self.window.attributes("-alpha", 0.0)
         self.window.title("Launcher Status")
         self.window.configure(takefocus=0)
-        self.window.configure(bg=background)
+        self.window.configure(bg="#ffffff")
         self.canvas = tk.Canvas(
-            self.window, bg=background, highlightthickness=0, bd=0,
-            width=size * 3 + gap * 2 + 12, height=size + 8,
+            self.window, bg="#ffffff", highlightthickness=0, bd=0,
+            width=size * 3 + gap * 2, height=size + 4,
         )
         self.canvas.pack()
         self.move(x, y)
@@ -126,6 +181,8 @@ class LauncherStatus:
         """Place row below clock/date, right-aligned to the clock's inset."""
         inset = round(height * margin)
         self._display = (width, height, font_size, margin, below_clock)
+        # The clock/date's right edge is inset by the same amount; keep this
+        # row's rightmost ink on that edge rather than allowing a padded pill.
         self.move(width - inset - self._visible_width,
                   inset + 2 * font_size + below_clock)
 
@@ -134,80 +191,99 @@ class LauncherStatus:
         self.window.geometry(f"+{self._x}+{self._y}")
 
     def set_background(self, color):
-        """Update the solid fill used by the native rounded window shape."""
-        self.window.configure(bg=color)
-        self.canvas.configure(bg=color)
+        """Retain the legacy API; the shape-clipped status surface is white."""
+        pass
 
     def update(self, network, bluetooth, muted, accent):
         """Update state. network is 'ethernet', 'wifi', or false/None."""
         self._states = (network, bool(bluetooth), muted, accent)
         if self._states != self._drawn:
+            self._ready = False
             self._draw()
 
     def _draw(self):
         network, bluetooth, muted, color = self._states
         c, s = self.canvas, self.size
         c.delete("all")
+        self._icon_masks = []
         icons = []
         if network in ("ethernet", "wifi"):
             icons.append(("network", network))
         if bluetooth:
             icons.append(("bluetooth", ""))
-        if muted is not None:
-            icons.append(("audio", "muted" if muted else "sound"))
-        row_width = len(icons) * s + max(0, len(icons) - 1) * self.gap + 12
+        audio_state = self._normalize_audio(muted)
+        if audio_state is not None:
+            is_muted, percent = audio_state
+            icons.append(("audio", "muted" if is_muted else
+                          "zero" if percent <= 0 else
+                          "sound-" + str(min(3, max(1, (percent + 32) // 33)))))
+        row_width = len(icons) * s + max(0, len(icons) - 1) * self.gap
         self._visible_width = row_width
         if self._display:
             width, height, font_size, margin, below_clock = self._display
             inset = round(height * margin)
             self.move(width - inset - row_width,
                       inset + 2 * font_size + below_clock)
-        self.canvas.configure(width=row_width, height=s + 8)
+        self.canvas.configure(width=max(1, row_width), height=s + 4)
         if not icons:
             self._drawn = self._states
             self.set_visible(False)
             return
-        start = row_width - 6 - len(icons) * s - max(0, len(icons)-1) * self.gap
+        start = 0
         for i, (kind, state) in enumerate(icons):
             x = start + i * (s + self.gap)
             self._icon(kind, state, x, color)
         self._drawn = self._states
 
     def _icon(self, kind, state, x, color):
-        c = self.canvas
-        s = self.size
-        p = max(2, s * 0.12)
-        opts = dict(fill="", outline=color, width=1.7)
-        def line(*points):
-            c.create_line(*points, fill=color, width=1.7, capstyle=tk.ROUND,
-                          joinstyle=tk.ROUND)
-        if kind == "network" and state == "wifi":
-            c.create_arc(x+p, p, x+s-p, s*1.35, start=45, extent=90,
-                         style=tk.ARC, **opts)
-            c.create_arc(x+s*.29, s*.29, x+s*.71, s*.92, start=45,
-                         extent=90, style=tk.ARC, **opts)
-            c.create_oval(x+s*.46, s*.78, x+s*.54, s*.86,
-                          fill=color, outline=color)
-        elif kind == "network":
-            c.create_rectangle(x+p, s*.25, x+s-p, s*.78, **opts)
-            line(x+s*.28, s*.78, x+s*.28, s*.91,
-                 x+s*.72, s*.91, x+s*.72, s*.78)
-            for j in range(3):
-                c.create_oval(x+s*(.31+j*.16), s*.38, x+s*(.36+j*.16),
-                              s*.43, fill=color, outline=color)
-        elif kind == "bluetooth":
-            line(x+s*.5, p, x+s*.5, s-p, x+s*.77, s*.28,
-                 x+s*.32, s*.68, x+s*.5, s-p, x+s*.77, s*.72,
-                 x+s*.32, s*.32, x+s*.5, p, x+s*.77, s*.28)
-        else:
-            line(x+p, s*.4, x+s*.35, s*.4, x+s*.58, s*.23,
-                 x+s*.58, s*.77, x+s*.35, s*.6, x+p, s*.6, x+p, s*.4)
-            if state == "muted":
-                line(x+s*.7, s*.38, x+s*.91, s*.62)
-                line(x+s*.91, s*.38, x+s*.7, s*.62)
-            else:
-                c.create_arc(x+s*.46, s*.3, x+s*.95, s*.7,
-                             start=290, extent=140, style=tk.ARC, **opts)
+        key = (kind, state, self.size)
+        if key not in self._icon_cache:
+            try:
+                image, alpha = _icon_image(kind, state, self.size)
+                photo = ImageTk.PhotoImage(image, master=self.window)
+                mask = alpha.point(lambda value: 255 if value else 0)
+                self._icon_cache[key] = (photo, mask)
+            except Exception as exc:
+                print(f"LauncherStatus: failed to load {kind} icon: {exc}",
+                      flush=True)
+                return
+        photo, mask = self._icon_cache[key]
+        self.canvas.create_image(x, 2, image=photo, anchor="nw")
+        self._icon_masks.append((x, 2, mask))
+
+    @staticmethod
+    def _normalize_audio(value):
+        # Preserve callers passing the historical bool (or None) unchanged.
+        if value is None:
+            return None
+        if isinstance(value, tuple) and len(value) == 2:
+            muted, percent = value
+            try:
+                return bool(muted), max(0, min(100, int(percent)))
+            except (TypeError, ValueError):
+                return None
+        if isinstance(value, bool):
+            return value, 100
+        return None
+
+    def _shape_rectangles(self):
+        """Return compact scanline spans covering only the painted glyphs."""
+        width, height = self._visible_width, self.size + 4
+        image = Image.new("1", (max(1, width), height), 0)
+        for x, y, mask in self._icon_masks:
+            image.paste(1, (x, y), mask)
+        rectangles = []
+        for y in range(height):
+            x = 0
+            while x < width:
+                while x < width and not image.getpixel((x, y)):
+                    x += 1
+                start = x
+                while x < width and image.getpixel((x, y)):
+                    x += 1
+                if x > start:
+                    rectangles.append((start, y, x - start, 1))
+        return rectangles
 
     def set_visible(self, visible):
         """Show only while Flex is foregrounded; hiding doesn't affect focus."""
@@ -217,10 +293,10 @@ class LauncherStatus:
                 self._shown = False
             return False
         if visible:
-            target_size = (self._visible_width, self.size + 8)
+            target_size = (self._visible_width, self.size + 4)
             if not self._ready or self._ready_size != target_size:
                 # The owner callback must resolve Tk's wrapper to the real X11
-                # window and install a rounded visual shape + empty input shape.
+                # window and install a glyph-only visual shape + empty input shape.
                 if self.shape is None:
                     return False
                 try:
@@ -228,17 +304,33 @@ class LauncherStatus:
                     self.window.geometry(
                         f"{target_size[0]}x{target_size[1]}+{self._x}+{self._y}"
                     )
+                    self.window.update_idletasks()
+                    rectangles = self._shape_rectangles()
+                    # X11 window-manager wrappers can only be resolved once
+                    # mapped. Keep the surface dark during this brief setup;
+                    # never expose a white, unshaped rectangle.
+                    self.window.configure(bg="#241719")
+                    self.canvas.configure(bg="#241719")
                     self.window.deiconify()
                     self.window.update_idletasks()
                     self._ready = bool(self.shape(
-                        self.window.winfo_id(), *target_size, (self.size + 8) // 2,
+                        self.window.winfo_id(), rectangles,
                     ))
                     if self._ready:
                         self._ready_size = target_size
-                except Exception:
+                except Exception as exc:
+                    print(f"LauncherStatus: failed to install passive shape: {exc}",
+                          flush=True)
                     self._ready = False
                 if not self._ready:
+                    self.window.withdraw()
+                    self._shown = False
                     return False
+                self.window.configure(bg="#ffffff")
+                self.canvas.configure(bg="#ffffff")
+                self.window.update_idletasks()
+                self.window.deiconify()
+                self.window.update_idletasks()
                 self.window.attributes("-alpha", 1.0)
             if not self._shown:
                 self.window.deiconify()

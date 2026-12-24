@@ -17,6 +17,7 @@ if PAYLOAD is None:
 
 fake_tk = types.ModuleType("tkinter")
 fake_tk.__dict__["Tk"] = type("Tk", (), {})
+fake_tk.__dict__["Canvas"] = object
 fake_ui = types.ModuleType("tv_ui")
 for name in (
     "AMBER",

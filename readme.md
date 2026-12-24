@@ -36,9 +36,12 @@ to the two-letter code for your location (`AT` is the fallback); see
   field in the app before opening the on-screen keyboard.
 - **Now Playing:** a compact card at the top center shows the track and artist
   while music is playing on the launcher. It hides when playback pauses or
-  another app opens. Use Green to open playback controls.
-- **Launcher status:** below the date, small icons show the active Ethernet or
-  Wi-Fi connection, whether a Bluetooth device is connected, and speaker mute.
+  another app opens. The thin progress bar includes the track length when
+  available. Use Green to open the larger playback controls.
+- **Launcher status:** white icons below the date show Ethernet or Wi-Fi,
+  connected Bluetooth, and speaker status.
+- **Options → Speed Test:** select Run to estimate latency, download speed, and
+  upload speed against Cloudflare. Results depend on the route and test server.
 - **Options → Audio & UI:** adjust sound, choose a named output or **Automatic**,
   test stereo, or restart the TV session. Automatic prefers an available USB DAC
   and falls back to another output. A manual preference is remembered even if

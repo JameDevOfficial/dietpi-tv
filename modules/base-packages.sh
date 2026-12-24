@@ -1,7 +1,7 @@
 # --- 3. Install Base Packages, PipeWire, Wi-Fi, Nanoleaf HID & GUI Toolkits ---
 REQUIRED_PKGS=(
     xorg xinit x11-xserver-utils xserver-xorg-legacy
-    openbox obconf picom wmctrl unclutter dbus-x11
+    openbox obconf picom wmctrl unclutter dbus-x11 kf6-breeze-icon-theme
     libpam-systemd pipewire pipewire-pulse wireplumber pulseaudio-utils alsa-utils
     libgl1-mesa-dri mesa-va-drivers mesa-vulkan-drivers libgles2 libegl1
     libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-ttf-2.0-0

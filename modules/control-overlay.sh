@@ -435,7 +435,7 @@ def media_theme():
             from PIL import Image, ImageEnhance, ImageOps
             with Image.open(path) as source:
                 source.draft("RGB", (384, 216))
-                artwork = ImageOps.fit(source.convert("RGB"), (80, 52))
+                artwork = ImageOps.fit(source.convert("RGB"), (144, 144))
             return accent, ImageEnhance.Brightness(artwork).enhance(.83)
         except (ImportError, OSError, ValueError):
             pass
@@ -450,6 +450,19 @@ def palette_background():
         return color if re.fullmatch(r"#[a-fA-F0-9]{6}", color) else BG_CANVAS
     except (ImportError, AttributeError, KeyError, OSError, ValueError):
         return BG_CANVAS
+
+
+def button_palette():
+    try:
+        import tv_wallpaper
+        colors = tv_wallpaper.button_palette()
+        if (isinstance(colors, tuple) and len(colors) == 3
+                and all(isinstance(value, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", value)
+                        for value in colors)):
+            return colors
+    except (ImportError, AttributeError, KeyError, OSError, ValueError):
+        pass
+    return "#172A43", FOCUS, "#80E8DA"
 
 
 def subtle_surface(color):
@@ -479,8 +492,8 @@ def launcher_is_active():
                 re.search(r'"flex-launcher"', result.stdout, re.IGNORECASE))
 
 
-def set_rounded_passive_shape(window, width, height, radius=18):
-    """Give the passive card true rounded X11 corners and no input region."""
+def set_passive_window_shape(window, rectangles, empty_input=True):
+    """Set an X11 bounding shape; optionally keep the window's normal hit area."""
     try:
         x11 = ctypes.CDLL(ctypes.util.find_library("X11"))
         xext = ctypes.CDLL(ctypes.util.find_library("Xext"))
@@ -506,7 +519,7 @@ def set_rounded_passive_shape(window, width, height, radius=18):
             return False
         if children:
             x11.XFree(children)
-        if not parent.value or parent.value == root.value or parent.value == int(window):
+        if not parent.value or parent.value == int(window):
             x11.XCloseDisplay(display)
             return False
         event_base, error_base = ctypes.c_int(), ctypes.c_int()
@@ -522,25 +535,124 @@ def set_rounded_passive_shape(window, width, height, radius=18):
             ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_int,
             ctypes.POINTER(XRectangle), ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ]
-        radius = min(radius, width // 2, height // 2)
-        rects = []
-        for y in range(height):
-            inset = 0
-            if y < radius:
-                inset = round(radius - (radius * radius - (radius-y-.5) ** 2) ** .5)
-            elif y >= height-radius:
-                dy = y - (height-radius)
-                inset = round(radius - (radius * radius - (dy+.5) ** 2) ** .5)
-            rects.append(XRectangle(inset, y, max(1, width - inset * 2), 1))
+        rects = [XRectangle(int(x), int(y), int(w), int(h))
+                 for x, y, w, h in rectangles if int(w) > 0 and int(h) > 0]
+        if not rects:
+            x11.XCloseDisplay(display)
+            return False
         array = (XRectangle * len(rects))(*rects)
-        for xid in (parent.value, int(window)):
+        xids = [int(window)]
+        if parent.value != root.value:
+            xids.insert(0, parent.value)
+        for xid in xids:
             xext.XShapeCombineRectangles(display, int(xid), 0, 0, 0, array, len(rects), 0, 0)
-            xext.XShapeCombineRectangles(display, int(xid), 2, 0, 0, None, 0, 0, 0)
+            if empty_input:
+                xext.XShapeCombineRectangles(display, int(xid), 2, 0, 0, None, 0, 0, 0)
         x11.XFlush(display)
         x11.XCloseDisplay(display)
         return True
     except (OSError, AttributeError, TypeError, ValueError):
         return False
+
+
+def rounded_rectangles(width, height, radius):
+    radius = min(radius, width // 2, height // 2)
+    rectangles = []
+    for y in range(height):
+        inset = 0
+        if y < radius:
+            inset = round(radius - (radius * radius - (radius-y-.5) ** 2) ** .5)
+        elif y >= height-radius:
+            dy = y - (height-radius)
+            inset = round(radius - (radius * radius - (dy+.5) ** 2) ** .5)
+        rectangles.append((inset, y, max(1, width - inset * 2), 1))
+    return rectangles
+
+
+def set_rounded_passive_shape(window, width, height, radius=18):
+    """Give the passive card true rounded X11 corners and no input region."""
+    rectangles = rounded_rectangles(width, height, radius)
+    return set_passive_window_shape(window, rectangles)
+
+
+class TransportButton(getattr(tk, "Canvas", object)):
+    """Round vector transport control with a concise semantic label."""
+    def __init__(self, parent, label, action, glyph, **kwargs):
+        self.label = label
+        self.action = action
+        self.glyph = glyph
+        self.glyph_color = kwargs.pop("fg", IVORY)
+        self.border_color = kwargs.pop("highlightbackground", "#172A43")
+        super().__init__(parent, width=76, height=76, highlightthickness=0,
+                         bd=0, takefocus=0, **kwargs)
+        self.bind("<Configure>", self.paint)
+        self.bind("<Button-1>", self.click)
+        self.bind("<Return>", self.activate)
+        self.bind("<space>", self.activate)
+        self.paint()
+
+    def configure(self, cnf=None, **kwargs):
+        if "fg" in kwargs:
+            self.glyph_color = kwargs.pop("fg")
+        if "highlightbackground" in kwargs:
+            self.border_color = kwargs.pop("highlightbackground")
+        kwargs.pop("activebackground", None)
+        kwargs.pop("highlightcolor", None)
+        kwargs.pop("relief", None)
+        result = super().configure(cnf, **kwargs)
+        if hasattr(self, "_painted"):
+            self.after_idle(self.paint)
+        return result
+
+    config = configure
+
+    def invoke(self):
+        self.action()
+
+    def click(self, _event):
+        self.focus_set()
+        self.invoke()
+        return "break"
+
+    def activate(self, _event):
+        self.invoke()
+        return "break"
+
+    def set_glyph(self, glyph):
+        if self.glyph != glyph:
+            self.glyph = glyph
+            self.paint()
+
+    def paint(self, _event=None):
+        if not self.winfo_exists():
+            return
+        self.delete("vector")
+        w, h = max(76, self.winfo_width()), max(76, self.winfo_height())
+        cx, cy = w / 2, h / 2
+        r = min(w, h) * .43
+        fill = self.cget("bg")
+        self.create_oval(cx-r, cy-r, cx+r, cy+r, fill=fill,
+                         outline=self.border_color, width=3, tags="vector")
+        color = self.glyph_color
+        if self.glyph == "play":
+            points = (cx-r*.30, cy-r*.48, cx-r*.30, cy+r*.48, cx+r*.48, cy)
+            self.create_polygon(points, fill=color, outline=color, tags="vector")
+        elif self.glyph == "pause":
+            self.create_rectangle(cx-r*.34, cy-r*.45, cx-r*.08, cy+r*.45,
+                                  fill=color, outline=color, tags="vector")
+            self.create_rectangle(cx+r*.08, cy-r*.45, cx+r*.34, cy+r*.45,
+                                  fill=color, outline=color, tags="vector")
+        else:
+            direction = -1 if self.glyph == "previous" else 1
+            x = cx + direction*r*.16
+            pts = (x+direction*r*.38, cy-r*.48, x-direction*r*.20, cy,
+                   x+direction*r*.38, cy+r*.48)
+            self.create_line(*pts, fill=color, width=5, capstyle="round",
+                             joinstyle="round", tags="vector")
+            bar_x = cx - direction*r*.35
+            self.create_line(bar_x, cy-r*.45, bar_x, cy+r*.45,
+                             fill=color, width=5, capstyle="round", tags="vector")
+        self._painted = True
 
 
 def launch(executable):
@@ -677,7 +789,10 @@ class LightControls:
 class MediaCard:
     def __init__(self, parent, width, accent, artwork, dismiss, passive=False):
         from tv_ui import draw_rounded_rect
-        background = palette_background() if passive else BG_CANVAS
+        self.passive = passive
+        # Both cards use the selected launcher palette; the passive card stays
+        # compact and deliberately keeps its existing artwork-free layout.
+        background = palette_background()
         if passive:
             parent.configure(bg=background)
         self.frame = tk.Frame(parent, bg=background, takefocus=0)
@@ -690,14 +805,15 @@ class MediaCard:
                               fill=background, outline=background, tags="surface")))
         body = self.body = tk.Frame(self.frame, bg=background)
         body.pack(fill="both", expand=True, padx=10, pady=8)
-        self.pad = 12
+        self.pad = 12 if passive else 24
         header = tk.Frame(body, bg=background)
         if not passive:
-            header.pack(fill="x", padx=self.pad, pady=(16, 8))
+            header.pack(fill="x", padx=self.pad, pady=(20, 12))
             tk.Label(header, text="NOW PLAYING", bg=background, fg=accent,
                      font=("DejaVu Sans", 11, "bold")).pack(side="left")
         if dismiss and not passive:
-            tk.Button(header, text="×", command=dismiss, bg=background, fg=STONE, activebackground=BORDER_SUB,
+            tk.Button(header, text="×", command=dismiss, bg=subtle_surface(background), fg=STONE,
+                      activebackground=accent,
                       activeforeground=IVORY, relief="flat", bd=0, takefocus=0,
                       font=("DejaVu Sans", 15)).pack(side="right", padx=(12, 0))
         self.clock = tk.Label(header, bg=background, fg=IVORY, font=("DejaVu Sans", 12, "bold"))
@@ -715,17 +831,21 @@ class MediaCard:
         elif artwork is not None:
             from PIL import ImageTk
             self.artwork = ImageTk.PhotoImage(artwork, master=body)
-            tk.Label(details, image=self.artwork, bg=BG_CANVAS, bd=0).pack(side="right", padx=(12, 0))
-        available = width - self.pad * 2 - (46 if passive else 96 if self.artwork is not None else 0)
+            tk.Label(details, image=self.artwork, bg=background, bd=0).pack(side="left", padx=(0, 22))
+        available = width - self.pad * 2 - (46 if passive else 168 if self.artwork is not None else 0)
         self.title = tk.Label(details, bg=background, fg=IVORY, anchor="w", justify="left",
-                              font=("DejaVu Sans", 14 if passive else 21, "bold"),
+                              font=("DejaVu Sans", 14 if passive else 25, "bold"),
                               wraplength=0 if passive else available, width=0)
         self.title.pack(in_=text_column if passive else details,
                         side="top" if passive else "left", fill="x", expand=not passive)
         self.artist = tk.Label(details, bg=background, fg=STONE, anchor="w",
-                               font=("DejaVu Sans", 11 if passive else 14), width=0)
+                               font=("DejaVu Sans", 11 if passive else 17), width=0)
         if passive:
-            self.artist.pack(in_=text_column, side="top", fill="x")
+            artist_row = tk.Frame(text_column, bg=background)
+            artist_row.pack(side="top", fill="x")
+            self.duration = tk.Label(artist_row, bg=background, fg=STONE, font=("DejaVu Sans", 9))
+            self.duration.pack(side="right", padx=(8, 0))
+            self.artist.pack(in_=artist_row, side="left", fill="x", expand=True)
         else:
             self.artist.pack(fill="x")
         self.album = tk.Label(details, bg=background, fg=STONE, anchor="w",
@@ -737,7 +857,7 @@ class MediaCard:
         self.progress = tk.Canvas(body, height=2 if passive else 5,
                                   background=subtle_surface(background) if passive else BORDER_SUB,
                                   highlightthickness=0, bd=0)
-        self.progress.pack(fill="x", padx=self.pad, pady=(5 if passive else 13, 3))
+        self.progress.pack(fill="x", padx=self.pad, pady=(5 if passive else 24, 4))
         self.progress_height = 2 if passive else 5
         self.bar = self.progress.create_rectangle(0, 0, 0, self.progress_height, fill=accent, width=0)
         self.fraction = 0
@@ -746,11 +866,13 @@ class MediaCard:
         if not passive:
             footer.pack(fill="x", padx=self.pad)
         self.elapsed = tk.Label(footer, bg=background, fg=STONE, font=("DejaVu Sans", 11))
-        self.elapsed.pack(side="left")
-        self.duration = tk.Label(footer, bg=background, fg=STONE, font=("DejaVu Sans", 11))
-        self.duration.pack(side="right")
+        if not passive:
+            self.elapsed.pack(side="left")
+            self.duration = tk.Label(footer, bg=background, fg=STONE, font=("DejaVu Sans", 11))
+            self.duration.pack(side="right")
         self.state = tk.Label(footer, bg=background, fg=accent, font=("DejaVu Sans", 11))
-        self.state.pack()
+        if not passive:
+            self.state.pack()
 
     def paint_progress(self, _event=None):
         self.progress.coords(self.bar, 0, 0, self.progress.winfo_width() * self.fraction, self.progress_height)
@@ -760,15 +882,16 @@ class MediaCard:
         if widget.cget("text") != text:
             widget.configure(text=text)
 
-    def fit(self, widget, text):
+    def fit(self, widget, text, available=None):
         from tkinter.font import Font
         font = Font(root=self.body, font=widget.cget("font"))
-        if font.measure(text) <= self.details_width:
+        available = self.details_width if available is None else available
+        if font.measure(text) <= available:
             return text
         left, right = 0, len(text)
         while right - left > 1:
             middle = (left + right) // 2
-            if font.measure(text[:middle] + "…") <= self.details_width:
+            if font.measure(text[:middle] + "…") <= available:
                 left = middle
             else:
                 right = middle
@@ -778,7 +901,12 @@ class MediaCard:
         self.set_text(self.clock, time.strftime("%H:%M"))
         duration = session.duration if session else None
         self.set_text(self.elapsed, media_time(elapsed))
-        self.set_text(self.duration, media_time(duration))
+        duration_changed = duration != getattr(self, "shown_duration", object())
+        self.shown_duration = duration
+        if self.passive:
+            self.set_text(self.duration, media_time(duration) if duration else "")
+        else:
+            self.set_text(self.duration, media_time(duration))
         fraction = min(1, elapsed / duration) if elapsed is not None and duration else 0
         if fraction != self.fraction:
             self.fraction = fraction
@@ -788,10 +916,16 @@ class MediaCard:
              session.status.replace("-", " ").capitalize())
             if session else ("Nothing playing", "Start playback from any app or device", "", "Idle")
         )
-        if details != getattr(self, "details", None):
+        if details != getattr(self, "details", None) or duration_changed:
             self.details = details
-            for widget, text in zip((self.title, self.artist, self.album), details):
-                self.set_text(widget, self.fit(widget, text))
+            artist_width = self.details_width
+            if self.passive and duration:
+                from tkinter.font import Font
+                artist_width -= Font(root=self.body, font=self.duration.cget("font")).measure(
+                    media_time(duration)) + 12
+            self.set_text(self.title, self.fit(self.title, details[0]))
+            self.set_text(self.artist, self.fit(self.artist, details[1], max(40, artist_width)))
+            self.set_text(self.album, self.fit(self.album, details[2]))
             self.set_text(self.state, details[3])
 
 
@@ -806,6 +940,7 @@ class ControlOverlay(tk.Tk):
         self.bind("<Tab>", self.navigate_tab)
         self.bind("<ISO_Left_Tab>", self.navigate_tab)
         self.bind("<KeyPress>", self.on_key)
+        self.bind("<Configure>", self.on_overlay_configure)
         self.protocol("WM_DELETE_WINDOW", self.close)
 
         self.target_window = 0
@@ -847,7 +982,7 @@ class ControlOverlay(tk.Tk):
             from tv_launcher_status import LauncherStatus, read_status
             self.status_reader = read_status
             self.launcher_status = LauncherStatus(
-                self, shape=set_rounded_passive_shape, background=palette_background()
+                self, shape=set_passive_window_shape, background=palette_background()
             )
             self.launcher_status.place_for_display(self.winfo_screenwidth(), self.winfo_screenheight())
         except (ImportError, OSError, AttributeError, TypeError, tk.TclError):
@@ -862,6 +997,8 @@ class ControlOverlay(tk.Tk):
         self.pending_jobs = 0
         self.result_timer = None
         self.render_timer = None
+        self.shape_timer = None
+        self.shape_size = None
         self.refreshing_controls = False
         self.refreshing_media = False
 
@@ -889,7 +1026,9 @@ class ControlOverlay(tk.Tk):
         self.poll_media()
         self.submit("theme", media_theme, self.apply_theme)
         self.after(500, self.tick)
-        self.after(900, self.refresh_launcher_card)
+        # Start focus detection alongside the initial status/media probes;
+        # delaying this made both launcher indicators appear late at startup.
+        self.refresh_launcher_card()
         self.after(200, self.prewarm_keyboard)
         if show:
             self.open()
@@ -945,6 +1084,7 @@ class ControlOverlay(tk.Tk):
             self.accent = tv_wallpaper.accent()
         except (ImportError, AttributeError, OSError, ValueError):
             pass
+        self.refresh_button_theme()
         self.show_controls()
         if media:
             self.show_media()
@@ -968,7 +1108,24 @@ class ControlOverlay(tk.Tk):
         self.deiconify()
         self.lift()
         self.focus_force()
+        self.update_idletasks()
+        self.apply_interactive_shape()
         self.focus_selected()
+
+    def on_overlay_configure(self, _event=None):
+        if self.visible and self.shape_timer is None:
+            self.shape_timer = self.after_idle(self.apply_interactive_shape)
+
+    def apply_interactive_shape(self):
+        self.shape_timer = None
+        if not (self.visible or self.opening):
+            return
+        width, height = self.winfo_width(), self.winfo_height()
+        if width < 100 or height < 100 or self.shape_size == (width, height):
+            return
+        if set_passive_window_shape(
+                self.winfo_id(), rounded_rectangles(width, height, 24), empty_input=False):
+            self.shape_size = (width, height)
 
     def focus_selected(self):
         if not self.button_rows:
@@ -977,10 +1134,13 @@ class ControlOverlay(tk.Tk):
         row = self.button_rows[self.focus_row]
         self.focus_col = max(0, min(self.focus_col, len(row) - 1))
         selected = row[self.focus_col]
+        surface, focus_fill, selected_fill = button_palette()
         if selected is not self.highlighted:
             if self.highlighted is not None:
-                self.highlighted.configure(bg="#172A43", fg=IVORY, highlightbackground=BORDER_SUB, relief="flat")
-            selected.configure(bg=FOCUS, fg=BG_CANVAS, highlightbackground=FOCUS, relief="solid")
+                self.highlighted.configure(bg=surface, fg=IVORY,
+                                           highlightbackground=self.accent, relief="flat")
+            selected.configure(bg=selected_fill, fg=BG_CANVAS,
+                               highlightbackground=focus_fill, relief="solid")
             self.highlighted = selected
         selected.focus_set()
 
@@ -992,18 +1152,19 @@ class ControlOverlay(tk.Tk):
         self.focus_selected()
 
     def make_button(self, parent, label, action, row, col, font_size=17):
+        surface, focus_fill, _selected_fill = button_palette()
         button = tk.Button(
             parent,
             text=label,
             command=action,
             font=self.font_for(("DejaVu Sans", font_size, "bold")),
-            bg="#172A43",
+            bg=surface,
             fg=IVORY,
-            activebackground=FOCUS,
+            activebackground=focus_fill,
             activeforeground=BG_CANVAS,
             highlightthickness=2,
-            highlightbackground=BORDER_SUB,
-            highlightcolor=FOCUS,
+            highlightbackground=self.accent,
+            highlightcolor=focus_fill,
             bd=0,
             relief="flat",
             wraplength=max(90, int(self.screen_width / 10)),
@@ -1042,7 +1203,8 @@ class ControlOverlay(tk.Tk):
             self.media_card.frame.destroy()
             self.media_card = None
         if self.highlighted is not None and self.highlighted.winfo_exists():
-            self.highlighted.configure(bg="#172A43", fg=IVORY, highlightbackground=BORDER_SUB, relief="flat")
+            self.highlighted.configure(bg=button_palette()[0], fg=IVORY,
+                                       highlightbackground=self.accent, relief="flat")
         self.button_rows = []
         self.highlighted = None
 
@@ -1095,6 +1257,23 @@ class ControlOverlay(tk.Tk):
                 self.launcher_status.update(*self.launcher_status_state, self.accent)
             if self.toast is not None:
                 self.toast.configure(bg=palette_background())
+            self.refresh_button_theme()
+
+    def refresh_button_theme(self):
+        surface, focus_fill, selected_fill = button_palette()
+        for row in self.button_rows:
+            for button in row:
+                try:
+                    button.configure(bg=surface, activebackground=focus_fill,
+                                     highlightbackground=focus_fill)
+                except tk.TclError:
+                    pass
+        if self.highlighted is not None:
+            try:
+                self.highlighted.configure(bg=selected_fill, fg=BG_CANVAS,
+                                           highlightbackground=focus_fill, relief="solid")
+            except tk.TclError:
+                pass
 
     def refresh_launcher_card(self, schedule=True):
         if schedule:
@@ -1186,25 +1365,29 @@ class ControlOverlay(tk.Tk):
         self.page_title.pack_forget()
         self.content.pack_forget()
         self.content.pack(fill="both", expand=True)
-        width = min(680, round(self.screen_width * .68))
-        height = 290
+        width = min(760, round(self.screen_width * .76))
+        height = min(500, round(self.screen_height * .48))
         margin = round(self.screen_width * .035)
         self.geometry(f"{width}x{height}+{self.screen_width-width-margin}+{self.screen_height-height-margin}")
         self.media_card = card = self.make_media_card(self.content, width)
-        actions = tk.Frame(card.body, bg=BG_CANVAS)
+        actions = tk.Frame(card.body, bg=palette_background())
         actions.pack(fill="x", padx=card.pad, pady=(10, 5))
         buttons = []
-        for col, (text, action) in enumerate((
-            ("Previous", lambda: self.media_action("Previous")),
-            ("Play", lambda: self.media_action("Pause" if self.playback and self.playback.active else "Play")),
-            ("Next", lambda: self.media_action("Next")),
-            ("Controls", self.show_controls),
-        )):
+        transport = (
+            ("Previous", "previous", lambda: self.media_action("Previous")),
+            ("Play", "play", lambda: self.media_action("Pause" if self.playback and self.playback.active else "Play")),
+            ("Next", "next", lambda: self.media_action("Next")),
+        )
+        for col, (label, glyph, action) in enumerate(transport):
             actions.grid_columnconfigure(col, weight=1, uniform="media")
-            button = self.make_button(actions, text, action, 0, col, font_size=13)
-            button.grid(row=0, column=col, sticky="ew", padx=3, ipady=4)
+            button = TransportButton(actions, label, action, glyph, bg=palette_background(),
+                                     fg=IVORY, highlightbackground=button_palette()[0])
+            button.grid(row=0, column=col, padx=14, pady=4)
             buttons.append(button)
-        self.media_hint = tk.Label(card.body, bg=BG_CANVAS, fg=STONE, font=("DejaVu Sans", 11), anchor="w")
+        controls = self.make_button(actions, "Controls", self.show_controls, 0, 3, font_size=13)
+        controls.grid(row=0, column=3, sticky="ew", padx=(18, 3), ipady=8)
+        buttons.append(controls)
+        self.media_hint = tk.Label(card.body, bg=palette_background(), fg=STONE, font=("DejaVu Sans", 11), anchor="w")
         self.media_hint.pack(fill="x", padx=card.pad, pady=(4, 8))
         self.focus_row, self.focus_col = 0, 1
         self.set_button_rows([buttons])
@@ -1226,8 +1409,11 @@ class ControlOverlay(tk.Tk):
         if self.media_mode and (self.visible or self.opening):
             self.media_card.update_playback(self.playback, elapsed)
             active = self.playback and self.playback.active
-            MediaCard.set_text(self.button_rows[0][1], "Pause" if active else "Play")
-            MediaCard.set_text(self.media_hint, self.media_notice or "← →  Navigate    •    OK  Select    •    Back / Green  Close")
+            self.button_rows[0][1].set_glyph("pause" if active else "play")
+            MediaCard.set_text(
+                self.media_hint,
+                self.media_notice or "Previous   •   Play / Pause   •   Next   •   Controls     ← → Navigate   OK Select   Back Close",
+            )
 
     def refresh_media(self):
         if not self.refreshing_media:
@@ -1577,13 +1763,13 @@ class ControlOverlay(tk.Tk):
         volume = "—" if self.volume is None else f"{self.volume}%"
         bass = "—" if self.bass is None else f"{self.bass:+d} dB"
         rows = [
-            ("Volume", "Muted" if self.muted else volume, None if self.volume is None else self.volume/100),
-            ("Bass", bass, None if self.bass is None else (self.bass+12)/18),
-            ("Lights", f"{self.led_brightness}%" if self.led_mode != "off" else "Off", self.led_brightness/100)
-            if self.led_connected else ("Lights", "Offline"),
-            ("Zoom", "−    /    +"), ("Keyboard", "›"), ("Sound settings", "›"),
-            ("Hide app", "›"), ("Restart app", "›"),
-            ("Bluetooth", "Playing" if self.playback and self.playback.active else "›"), ("Done", "")]
+            ("◖  Volume", "Muted" if self.muted else volume, None if self.volume is None else self.volume/100),
+            ("♪  Bass", bass, None if self.bass is None else (self.bass+12)/18),
+            ("✦  Lights", f"{self.led_brightness}%" if self.led_mode != "off" else "Off", self.led_brightness/100)
+            if self.led_connected else ("✦  Lights", "Offline"),
+            ("↗  Zoom", "−    /    +"), ("⌨  Keyboard", "›"), ("⚙  Sound settings", "›"),
+            ("◧  Hide app", "›"), ("↻  Restart app", "›"),
+            ("▶  Now Playing", "Playing" if self.playback and self.playback.active else "›"), ("×  Done", "")]
         hints = ["OK   Mute", "OK   Reset", "OK   Toggle", "OK   Reset"]
         hint = "← →  Adjust      •      " + hints[self.control_index] if self.control_index < 4 else "OK   Select"
         self.control_clock = time.strftime("%H:%M")

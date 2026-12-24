@@ -51,8 +51,9 @@ The topmost side panel toggles with Green and is also available from Flex. It
 provides Nanoleaf Deck, media playback metadata/controls, and app
 hide/restore/restart. The top-centered Now Playing card appears only while
 playback is active and the launcher is in front; it shares playback state with
-the panel. A compact, passive status row below the date shows the network
-connection, connected Bluetooth, and speaker mute while the launcher is in front.
+the panel. A transparent, passive status row below the date shows the network
+connection, connected Bluetooth, and speaker status while the launcher is in front.
+Shared screen controls derive their button fills from the selected launcher palette.
 Metadata comes from BlueZ and from MPRIS
 players on the TV session bus. The keyboard targets the previously active window. The
 Fladder and YouTube wrappers record the active app. The read-only stats sample
@@ -122,6 +123,10 @@ Wi-Fi DHCP uses IPv4 metric `3003` so a usable Ethernet route has priority;
 the Ethernet link-down sysctl excludes stale routes after carrier loss.
 Verify boot, carrier and lease acquisition with and without a cable,
 then verify route preference and Wi-Fi fallback on the target image.
+
+The Speed Test screen runs bounded Cloudflare transfers only after the user
+selects Run. A background worker posts estimates to the TV screen; Back
+cancels the current transfer and skips the remaining measurements.
 
 ## Nanoleaf
 

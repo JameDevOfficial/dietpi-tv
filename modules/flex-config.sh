@@ -45,6 +45,7 @@ ARTWORK = {
     "settings": (f"{LUCIDE}/icons/sliders-vertical.svg", "#CBD7FF", "#222B48"),
     "controls": (f"{LUCIDE}/icons/panel-right.svg", "#B4E2F3", "#1C2C42"),
     "updates": (f"{LUCIDE}/icons/download.svg", "#C9CBFF", "#222844"),
+    "speedtest": (f"{LUCIDE}/icons/gauge.svg", "#B4E7DD", "#18323D"),
     "reboot": (f"{LUCIDE}/icons/rotate-cw.svg", "#B4E7DD", "#18323D"),
     "power": (f"{LUCIDE}/icons/power.svg", "#FFD2D6", "#362531"),
     "back": (f"{LUCIDE}/icons/arrow-left.svg", "#CFDDF2", "#222D40"),
@@ -138,7 +139,7 @@ if [[ -x "$TARGET_HOME/.local/lib/tv-limusic/limusic-native" && -x "$TARGET_HOME
     MAIN_APP_INDEX=$((MAIN_APP_INDEX + 1))
 fi
 if [[ -x /usr/bin/bluealsa-aplay ]] && systemctl is-enabled --quiet bluealsa.service; then
-    MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=Bluetooth Audio;${ICON_DIR}/bluetooth.png;/usr/local/bin/launch-bluetooth-audio")
+    MAIN_APP_ENTRIES+=("Entry${MAIN_APP_INDEX}=Bluetooth;${ICON_DIR}/bluetooth.png;/usr/local/bin/launch-bluetooth-audio")
     MAIN_APP_INDEX=$((MAIN_APP_INDEX + 1))
 fi
 if [[ -x /usr/bin/vlc ]]; then
@@ -188,7 +189,7 @@ except (OSError, ValueError):
 stock = {f"/usr/local/bin/launch-{name}" for name in
          ("fladder", "youtube", "limusic", "bluetooth-audio", "vlc", "photos")}
 settings = {f"/usr/local/bin/tv-{name}" for name in
-            ("app-store", "nanoleaf", "sysinfo", "wifi", "av-settings", "overlay.py", "updates")}
+            ("app-store", "nanoleaf", "sysinfo", "wifi", "av-settings", "overlay.py", "updates", "speed-test")}
 try:
     config = read_config(flex_dir / "config.ini")[0].splitlines()
     span = section_span(config, "Main")
@@ -315,9 +316,10 @@ Entry4=Wi-Fi;${ICON_DIR}/wifi.png;/usr/local/bin/tv-wifi
 Entry5=Audio & UI;${ICON_DIR}/settings.png;/usr/local/bin/tv-av-settings
 Entry6=Quick Controls;${ICON_DIR}/controls.png;/usr/local/bin/tv-overlay.py --toggle
 Entry7=Updates;${ICON_DIR}/updates.png;/usr/local/bin/tv-updates
-Entry8=Reboot;${ICON_DIR}/reboot.png;sudo /usr/bin/systemctl reboot
-Entry9=Power Off;${ICON_DIR}/power.png;sudo /usr/bin/systemctl poweroff
-Entry10=Back;${ICON_DIR}/back.png;:back
+Entry8=Speed Test;${ICON_DIR}/speedtest.png;/usr/local/bin/tv-speed-test
+Entry9=Reboot;${ICON_DIR}/reboot.png;sudo /usr/bin/systemctl reboot
+Entry10=Power Off;${ICON_DIR}/power.png;sudo /usr/bin/systemctl poweroff
+Entry11=Back;${ICON_DIR}/back.png;:back
 EOF
 mv -fT "$FLEX_CONFIG_TMP" "$FLEX_CFG_DIR/config.ini"
 

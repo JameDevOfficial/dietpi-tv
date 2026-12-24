@@ -3,13 +3,13 @@ cat > /usr/local/lib/tv_surface.py << 'PYEOF'
 import tkinter as tk
 from PIL import Image, ImageOps, ImageTk
 from tv_ui import draw_rounded_rect
-from tv_wallpaper import accent, background_path, current
+from tv_wallpaper import accent, background_path, button_palette, current
 
 INK = "#091323"
 TEXT = "#F5FAFF"
 DIM = "#CDDAEB"
-SURFACE = "#192333"
-ACCENT = FOCUS = accent()
+SURFACE, FOCUS, SELECTED = button_palette()
+ACCENT = accent()
 
 
 class Deck(tk.Canvas):
@@ -55,6 +55,7 @@ class Deck(tk.Canvas):
         self.delete("all")
         theme = current()
         color = accent(theme)
+        surface, focus, selected = button_palette(theme)
         self.paint_wallpaper(background_path(theme), (w, h))
         s = min(w/520, h/880) if self.compact else min(w/1920, h/1080)
         pad = round((32 if self.compact else 104)*s)
@@ -84,7 +85,7 @@ class Deck(tk.Canvas):
             right = w-pad
             has_meter = bool(meter and meter[0] is not None)
             bottom = y+height-7*s
-            draw_rounded_rect(self, left, y, right, bottom, 14*s, fill=color if active else SURFACE)
+            draw_rounded_rect(self, left, y, right, bottom, 14*s, fill=selected if active else surface)
             cy = (y+bottom)/2 - (4*s if has_meter else 0)
             size = 23 if self.compact else 28
             text(left+24*s, cy, label, size, INK if active else TEXT, active)
@@ -95,7 +96,7 @@ class Deck(tk.Canvas):
                 for end, fill in [(b, "#657085"), (a+(b-a)*level, INK if active else color)]:
                     self.create_line(a, bottom-10*s, end, bottom-10*s, fill=fill, width=3*s, capstyle="round")
         if self.compact:
-            self.create_line(pad, h-117*s, w-pad, h-117*s, fill="#34516C")
+            self.create_line(pad, h-117*s, w-pad, h-117*s, fill=surface)
             text(pad, h-94*s, self.detail, 17, DIM)
             text(pad, h-64*s, self.notice or self.hint, 17, color if self.notice else TEXT)
             text(pad, h-35*s, "↑ ↓  Browse      •      Green / Back  Close", 17, DIM)
@@ -156,6 +157,21 @@ def wallpaper_path(name, config=None):
 def accent(name=None):
     """Return a palette accent, defaulting to the current selection."""
     return ACCENTS[current() if name is None else name]
+
+
+def button_palette(name=None):
+    """Return dark, accent-tinted remote surfaces and their readable focus fill."""
+    name = current() if name is None else name
+    background = COLORS[name]
+    accent_color = ACCENTS[name]
+    base = tuple(int(background[index:index + 2], 16) for index in (1, 3, 5))
+    tint = tuple(int(accent_color[index:index + 2], 16) for index in (1, 3, 5))
+
+    def blend(amount):
+        return "#" + "".join(f"{round(a * (1 - amount) + b * amount):02X}"
+                             for a, b in zip(base, tint))
+
+    return blend(.28), accent_color, blend(.60)
 
 
 def background_path(name=None):

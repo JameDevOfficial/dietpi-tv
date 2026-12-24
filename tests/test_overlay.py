@@ -33,7 +33,7 @@ def load_script(source, filename, name):
 
 def load_overlay():
     # Pure BlueZ tests can run on systems without Tk.
-    with patch.dict(sys.modules, {"tkinter": types.SimpleNamespace(Tk=object)}):
+    with patch.dict(sys.modules, {"tkinter": types.SimpleNamespace(Tk=object, Canvas=object)}):
         return load_script("control-overlay", "tv-overlay.py", "overlay_fixture")
 
 
